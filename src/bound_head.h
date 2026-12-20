@@ -1,4 +1,4 @@
-// One sequence, Q4_0x4x8, 8 CPU threads. Re-score the selected four-row groups with the original Q4 head.
+// One sequence, Q4_0x4x8, eight logical shards. Re-score the selected four-row groups with the original Q4 head.
 // The prefilter only looks at the current hidden state. No text, whitelist or other prompt input.
 #pragma once
 #include "nb43_bound.h"
@@ -79,6 +79,14 @@ struct Head {
     }
 };
 static Head & head(){static Head x;return x;}
+// Keep the *same* eight populations for threshold selection. In a pair,
+// split the GEMM by vocabulary, the order statistics by row, then rescore
+// disjoint four-token tiles from the union. Both peers stay on one node.
+struct alignas(64) Scores16 {
+    float data[8*N];
+    uint32_t mask[2][N/4];
+};
+static Scores16 scratch[8];
 static bool run(ggml_compute_params* p,ggml_tensor* op,const void* quant){
     auto w=op->src[0],a=op->src[1];
     if(w->ne[0]!=D||w->ne[1]!=V||(p->nth!=2&&p->nth!=4&&p->nth!=8&&p->nth!=16)||a->ne[1]!=8||a->ne[2]!=1||a->ne[3]!=1||
@@ -89,14 +97,23 @@ static bool run(ggml_compute_params* p,ggml_tensor* op,const void* quant){
     auto start=std::chrono::steady_clock::now();
     for(int r=begin;r<end;r++)m.reduce(r,(const float*)((const char*)a->data+r*a->nb[1]));
     ggml_barrier(p->threadpool);
-    for(int r=begin;r<end;r++){
+    const bool pair=n2::paired_head && p->nth==16;
+    const int peer=pair ? rank%2 : 0;
+    const int lo=pair ? peer*(N/2) : 0, hi=pair ? lo+N/2 : N;
+    static_assert(N%16==0);
+    for(int r=pair ? rank/2 : begin;r<(pair ? rank/2+1 : end);r++){
     const int first=r*N;
-    static thread_local std::vector<float> data(8*N);
-    for(int i=0;i<N;i+=8)m.score(first+i,data.data()+i);
+    static thread_local std::vector<float> local;
+    if(!pair && local.empty())local.resize(8*N);
+    float *data=pair ? scratch[r].data : local.data();
+    for(int i=lo;i<hi;i+=8)m.score(first+i,data+i);
+    if(pair)ggml_barrier(p->threadpool);
     auto out=(float*)op->data+first;
-    alignas(64) uint32_t hit[N/4];
-    for(int row=0;row<8;row++){
-        const float* x=data.data()+row*N;
+    alignas(64) uint32_t mask[N/4];
+    auto hit=pair ? scratch[r].mask[peer] : mask;
+    const int first_row=4*peer;
+    for(int row=first_row;row<(pair ? first_row+4 : 8);row++){
+        const float* x=data+row*N;
         alignas(64) float part[N/8];
         for(int i=0;i<N/8;i++)part[i]=x[i*8+(i%8)];
         // Local order statistic on an interleaved 1/8 sample. Keep whole four-row tiles.
@@ -105,7 +122,7 @@ static bool run(ggml_compute_params* p,ggml_tensor* op,const void* quant){
         auto cut=vdupq_n_f32(part[n]);
         for(int j=0;j<N;j+=4){
             auto val=vmaxvq_u32(vcgeq_f32(vld1q_f32(x+j),cut));
-            hit[j/4]=row?(hit[j/4]|val):val;
+            hit[j/4]=(row!=first_row)?(hit[j/4]|val):val;
             vst1q_f32(out+row*V+j,vdupq_n_f32(-INFINITY));
         }
     }
@@ -113,20 +130,28 @@ static bool run(ggml_compute_params* p,ggml_tensor* op,const void* quant){
         int j=must[i]-first;
         if(j>=0&&j<N)hit[j/4]=1;
     }
+    if(pair){
+        ggml_barrier(p->threadpool);
+        for(int i=lo/4;i<hi/4;i++)
+            mask[i]=scratch[r].mask[0][i]|scratch[r].mask[1][i];
+        hit=mask;
+    }
     int touched=0;
-    for(int i=0;i<N/4;){
+    for(int i=lo/4;i<hi/4;){
         if(!hit[i]){i++;continue;}
         int b=i;
-        do{i++;}while(i<N/4&&hit[i]);
+        do{i++;}while(i<hi/4&&hit[i]);
         auto block=(const char*)w->data+size_t(first+b*4)*w->nb[1];
         ggml_gemm_q4_0_4x8_q8_0(D,out+4*b,V,block,quant,8,4*(i-b));
         touched+=4*(i-b);
     }
-    nb_bound::index.record(r,out);
+    if(pair)ggml_barrier(p->threadpool);
+    if(!peer)nb_bound::index.record(r,out);
     rows.fetch_add(touched,std::memory_order_relaxed);
     }
     ggml_barrier(p->threadpool);
     if(!rank){
+        if(pair)n2::paired.fetch_add(1,std::memory_order_relaxed);
         calls++;
         elapsed+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
     }

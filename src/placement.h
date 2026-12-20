@@ -21,6 +21,11 @@ inline unsigned long advice_ok, advice_calls;
 inline int advice_error;
 inline bool small_pages;
 inline std::atomic<unsigned> pin_seen{}, pin_ok{};
+// common_context_can_seq_rm() may execute a two-token graph on temporary
+// workers. Its main thread survives and must not consume our one-shot check.
+inline std::atomic<bool> pool_ready{false};
+inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
+inline bool parallel_prep,paired_head;
 inline int rank(int ith,int nth){return (ith+nth-1)%nth;}
 inline bool configure(int n){
     if(n!=2&&n!=4&&n!=8&&n!=16)return false;
@@ -34,6 +39,8 @@ inline bool configure(int n){
     const char *value=getenv("NB_NODES");
     dual=value&&sscanf(value,"%d,%d",&nodes[0],&nodes[1])==2&&nodes[0]!=nodes[1];
     small_pages=dual&&getenv("NB_BASE_PAGES");
+    parallel_prep=!getenv("NB_REF_PREP");
+    paired_head=!getenv("NB_REF_HEAD");
     fprintf(stderr,"PLAN workers=%d split=%d first=%d mid=%d\n",width,dual,cores[0],cores[width/2]);
     return true;
 }
@@ -56,7 +63,7 @@ inline void prepare_mapping(void *buffer,size_t bytes){
 // A matching bit means pinning agrees with which half this worker reads.
 inline void observe_slot(int slot,int nth){
     static thread_local bool done=false;
-    if(done||nth!=width)return;
+    if(done||nth!=width||!pool_ready.load(std::memory_order_acquire))return;
     done=true;
     cpu_set_t cp;
     const unsigned bit=1u<<slot;
@@ -98,6 +105,8 @@ inline void touch(void *buffer,size_t bytes,Region kind){
 #endif
 }
 inline void summary(){
+    fprintf(stderr,"WORK pack1=%lu pack8=%lu checked=%lu head16=%lu pin_bad=0x%x\n",
+            prep1.load(),prep8.load(),verified8.load(),paired.load(),pin_seen.load()&~pin_ok.load());
     fprintf(stderr,"NUMA touched=%lu local=%lu sampled=%lu direct_b1=%lu flat_b8=%lu\n",
         matrices.load(),local.load(),samples.load(),b1.load(),b8.load());
     long huge=-1;

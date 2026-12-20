@@ -4701,6 +4701,39 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 
         const ggml_from_float_t from_float = ggml_get_type_traits_cpu(PARAM_TYPE)->from_float;
 
+        // Keep the row split for weights, but distribute activation conversion
+        // by K as well. Only use this path when no generic GEMM tail can read
+        // the original Q8 scratch. One barrier still publishes all panels.
+        if constexpr (std::is_same_v<BLOC_TYPE, block_q4_0> && INTER_SIZE==8 &&
+                      NB_COLS==4 && PARAM_TYPE==GGML_TYPE_Q8_0){
+            static const bool check=getenv("NB_CHECK_PACK")!=nullptr;
+            static const bool assert_flat=getenv("NB_FLAT_ASSERT")!=nullptr;
+            if(n2::parallel_prep && nth>=4 && (ne11==8||ne11==1) &&
+               ne02==1 && ne12==1 && ne00==ne10 && nb10==sizeof(float) &&
+               nb11==size_t(ne10)*sizeof(float) && ne01%(8*nth)==0 &&
+               ne01/nth>=32 && nbflat::contains(src0->data) && !assert_flat){
+                const int n=int(ne00);
+                const auto x=(const float*)src1->data;
+                if(ne11==8){
+                    nbflat::pack_columns(x,n,ith,nth);
+                    if(check && ith<2)
+                        ggml_quantize_mat_t<8,GGML_TYPE_Q8_0>(x+ith*4*n,wdata+ith*4*nbw1,4,n);
+                    if(!ith)n2::prep8.fetch_add(1,std::memory_order_relaxed);
+                }else{
+                    const int begin=(n/256*ith/nth)*256, end=(n/256*(ith+1)/nth)*256;
+                    if(end>begin)from_float(x+begin,wdata+(begin/32)*34,end-begin);
+                    if(!ith)n2::prep1.fetch_add(1,std::memory_order_relaxed);
+                }
+                ggml_barrier(params->threadpool);
+                if(check && ne11==8)nbflat::check_columns(wdata,n,ith,nth);
+                const int slot=n2::rank(ith,nth),len=ne01/nth,first=slot*len;
+                n2::observe_slot(slot,nth);
+                nbflat::dot(n,ne01,first,len,src0->data,(float*)dst->data+first,
+                            nb1/nb0,wdata,ne11,nbw1);
+                return;
+            }
+        }
+
         // INFO: Quantization is done in planes to avoid extra complexity in chunking.
         // Flattening dimensions not multiple of INTER_SIZE would require extra handling depending on how
         // the planes are broadcast.

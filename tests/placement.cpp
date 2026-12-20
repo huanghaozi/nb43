@@ -41,6 +41,17 @@ int main(){
     for(int n:{2,4,8,16}){
         for(int i=0;i<n;i++)assert(n2::rank((i+1)%n,n)==i);
     }
+    cpu_set_t saved;
+    assert(!sched_getaffinity(0,sizeof(saved),&saved));
+    n2::width=4;
+    n2::cores[3]=sched_getcpu();
+    n2::observe_slot(3,4);
+    assert(!n2::pin_seen.load());
+    n2::bind(n2::cores[3]);
+    n2::pool_ready.store(true);
+    n2::observe_slot(3,4);
+    assert(n2::pin_seen.load()==8u && n2::pin_ok.load()==8u);
+    assert(!sched_setaffinity(0,sizeof(saved),&saved));
     assert(munmap(p,size)==0);
     puts("PASS private base pages, edge protection, data and slot mapping");
 }

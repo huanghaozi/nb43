@@ -42,6 +42,53 @@ static bool convert(ggml_tensor *t,const void *data,size_t sz){
     std::abort();
 }
 static nb8::Panel<256> A[10752/256];
+// Quantize one contiguous 32-value slice, preserving upstream's two FP32
+// divisions, fp16 scale storage and nearest-even integer conversion.
+static inline void quant32(const float *p,B8& dst,int row){
+    float32x4_t v[8];
+    float32x4_t mx=vdupq_n_f32(0);
+    #pragma clang loop unroll(full)
+    for(int j=0;j<8;j++){
+        v[j]=vld1q_f32(p+4*j);
+        mx=vmaxq_f32(mx,vabsq_f32(v[j]));
+    }
+    const float d=vmaxvq_f32(mx)/127.f;
+    dst.d[row]=(float16_t)d;
+    const float id=d?1.f/d:0.f;
+    #pragma clang loop unroll(full)
+    for(int j=0;j<4;j++){
+        auto lo=vmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(v[2*j],id)));
+        auto hi=vmovn_s32(vcvtnq_s32_f32(vmulq_n_f32(v[2*j+1],id)));
+        vst1_s8(dst.x+j*32+row*8,vmovn_s16(vcombine_s16(lo,hi)));
+    }
+}
+// Assign entire K panels, including both halves, to a single worker. The
+// previous two producers wrote different bytes in the same cache lines.
+static inline void pack_columns(const float *x,int n,int ith,int nth){
+    const int panels=n/256;
+    for(int k=ith;k<panels;k+=nth){
+        alignas(64) B8 tmp[16];
+        for(int g=0;g<2;g++){
+            for(int row=0;row<4;row++){
+                auto p=x+(4*g+row)*n+k*256;
+                for(int j=0;j<8;j++)quant32(p+32*j,tmp[g*8+j],row);
+            }
+            halfpack<B8,256>(A[k],tmp,8,g);
+        }
+    }
+}
+// Diagnostic only. The normal path never materializes the reference panel.
+static void check_columns(const void *q,int n,int ith,int nth){
+    for(int k=ith;k<n/256;k+=nth){
+        Panel<256> ref;
+        for(int g=0;g<2;g++)halfpack<B8,256>(ref,(const B8*)q+k*8,n/32,g);
+        if(memcmp(ref.d,A[k].d,sizeof(ref.d))||memcmp(ref.data,A[k].data,sizeof(ref.data))){
+            fprintf(stderr,"panel mismatch n=%d k=%d\n",n,k);
+            std::abort();
+        }
+        n2::verified8.fetch_add(1,std::memory_order_relaxed);
+    }
+}
 static inline void prepare(int n,const void* v,int g){
     const auto *y=(const nb8::B8*)v;
     for(int k=0;k<n/256;k++)halfpack<nb8::B8,256>(A[k],y+k*8,n/32,g);

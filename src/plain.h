@@ -9,6 +9,7 @@ static ggml_threadpool_t attach_pool(llama_context *ctx,llama_context *draft) {
     if(!pool)std::abort();
     llama_attach_threadpool(ctx,pool,nullptr);
     if(draft)llama_attach_threadpool(draft,pool,nullptr);
+    n2::pool_ready.store(true,std::memory_order_release);
     return pool;
 }
 static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& penalty,int limit){

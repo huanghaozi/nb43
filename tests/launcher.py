@@ -16,6 +16,17 @@ def digest(data):
 
 
 class Test(unittest.TestCase):
+    def test_fast_shortcut(self):
+        args = SimpleNamespace(mode="f", plain=False, single=False, fast=False)
+        b.expand_shortcut(args)
+        self.assertTrue(args.fast)
+        self.assertEqual(b.configuration(args), (16, False, False))
+        for name in ["plain","single"]:
+            args = SimpleNamespace(mode="f", plain=False, single=False, fast=False)
+            setattr(args,name,True)
+            with self.assertRaises(RuntimeError):
+                b.expand_shortcut(args)
+
     def test_resume(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

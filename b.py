@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.1"
+VERSION = "v0.1.2"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
 BIN = "nb43-" + VERSION
@@ -162,7 +162,7 @@ MANIFEST = {
   }
 }
 FILES, PARTS = MANIFEST["files"], MANIFEST["parts"]
-FILES[BIN] = dict(bytes=9010592, sha256="310bd7a4f6c64707186fb94b9527cd311efad36cf12849a63ce99aa97641761f", parts=["nb43"])
+FILES[BIN] = dict(bytes=9014880, sha256="423a2fe3f67dff42aaa6f83a87bec2aeb942f2ef179768b7279779f8aca9c18b", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -527,7 +527,7 @@ def monitor(command, env, mask, timeout, paths, before):
     answer = out.decode("utf-8","replace").strip()
     print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
-            "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ")
+            "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ")
     metrics = [re.sub(r"path=.*? n=", "n=", x) for x in lines if x.startswith(keep)]
     print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
@@ -545,6 +545,12 @@ def guard(paths, n):
 
 PLAIN_MODES = {"p": (4, False), "a": (4, True), "p8": (8, False),
                "a8": (8, True), "p16": (16, False)}
+
+
+def expand_shortcut(args):
+    if args.mode == "f":
+        require(not (args.plain or args.single), "f is the dual-node 16-thread approximate mode")
+        args.mode, args.fast = "16", True
 
 
 def configuration(args):
@@ -569,6 +575,7 @@ def placement_env(dual, system_pages):
 
 
 def run(args):
+    expand_shortcut(args)
     paths = levels()
     state = snapshot(paths)
     print(VERSION, platform.machine(), "CPU", state["cpus"], "free MiB", state["avail_mib"],
@@ -621,6 +628,10 @@ def run(args):
                    NB_DRP="1.05", NB_TRIM="1", NB_DROP="1", NB_LAZY="1", NB_FLAT="1",
                    NB_N2_B1=args.b1, NB_PROMPT=f.name, NB_PRINT="1")
         env.update(placement_env(dual, args.system_pages))
+        if args.ref_prep:
+            env["NB_REF_PREP"] = "1"
+        if args.ref_head:
+            env["NB_REF_HEAD"] = "1"
         t = str(n)
         cmd = [str(HOME/BIN), "-m", str(HOME/MAIN), "-c", str(ctx), "-b", str(ctx),
                "-ub", "128", "-ngl", "0", "-t", t, "-tb", t, "-fa", "on", "--temp", "0",
@@ -646,12 +657,15 @@ def interrupted(sig, frame):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16",*PLAIN_MODES])
+    p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16","f",*PLAIN_MODES],
+                   help="f is 16 --fast (8+8 threads, approximate)")
     p.add_argument("--system-pages", action="store_true", help="retain the system THP policy on dual-node repack buffers")
     p.add_argument("--hf", action="store_true", help="fetch whole weights from Hugging Face")
     p.add_argument("--single", action="store_true", help="place all workers on node 0")
     p.add_argument("--fast", action="store_true", help="approximate shortlist + draft acceptance, changes answers")
     p.add_argument("--plain", action="store_true", help="use main model alone")
+    p.add_argument("--ref-prep", action="store_true", help="restore original activation packing")
+    p.add_argument("--ref-head", action="store_true", help="restore eight-worker fast shortlist")
     p.add_argument("--b1", choices=["auto", "neon", "legacy"], default="auto")
     p.add_argument("--ctx", type=int, default=1024, choices=[512,1024,2048,4096,8192])
     p.add_argument("-n", type=int, default=32)

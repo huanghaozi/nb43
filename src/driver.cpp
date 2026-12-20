@@ -446,6 +446,14 @@ int main(int argc, char ** argv) {
     const auto t_enc_end = ggml_time_us();
 
     int64_t du=0,tu=0,pu=0,us=0,steps=0,committed=0;
+    struct Phase {
+        int64_t rounds=0,tokens=0,wall=0,verify=0;
+        void report(const char *label) const {
+            if(rounds)fprintf(stderr,"WINDOW %s rounds=%ld net=%ld span=%.2f verify_ms=%.2f round_ms=%.2f tps=%.2f\n",
+                label,rounds,tokens,double(tokens)/rounds,verify/1000./rounds,
+                wall/1000./rounds,wall ? 1e6*tokens/wall : 0.);
+        }
+    } full,tail;
     extern void nb_profile(double);
     nb_profile((t_enc_end-t_enc_start)*1e-6);
     int gaps[16]={};
@@ -453,6 +461,7 @@ int main(int argc, char ** argv) {
     const auto t_dec_start = ggml_time_us();
 
     while (true) {
+        const auto before_step=ggml_time_us(), before_tokens=committed, before_verify=tu;
         // generate or reuse draft tokens
         //
         // this is the most important part of the speculation. the more probable tokens that are provided here
@@ -680,6 +689,11 @@ int main(int argc, char ** argv) {
             }
         }
 
+        auto& phase=n_draft==7 ? full : tail;
+        phase.rounds++;
+        phase.tokens+=committed-before_tokens;
+        phase.verify+=tu-before_verify;
+        phase.wall+=ggml_time_us()-before_step;
         if ((params.n_predict >= 0 && n_predict >= params.n_predict) || has_eos) {
             break;
         }
@@ -689,7 +703,9 @@ int main(int argc, char ** argv) {
     fprintf(stderr,"MAXIMUM queries=%llu inspected=%llu\n",nb_bound::index.queries,nb_bound::index.checked);
     extern void flat_log();flat_log();metrics("decoded");rough_log();extern void anchor_report();anchor_report();
     nbstats();
-    if(!getenv("NB_PRINT"))fprintf(stderr,"DIGEST %016llx\n",(unsigned long long)digest);
+    fprintf(stderr,"DIGEST %016llx\n",(unsigned long long)digest);
+    full.report("full");
+    tail.report("short");
 
     nb_profile((t_dec_end-t_dec_start)*1e-6);
 
