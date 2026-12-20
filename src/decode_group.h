@@ -7,8 +7,10 @@
 #include "dual_barrier.h"
 #include "prefix.h"
 #include "relay.h"
+#include "mtp.h"
 // With one row the pinned fused norm has only one writer, worker 0.
 extern "C" void nb_relay_capture(ggml_tensor *v){
+    if(n2::mtp&&v->op==GGML_OP_MUL_MAT)mtp::capture(v);
     auto r=relay::run;
     if(!r||r->step<0||r->step>=32)return;
     if(v->op==GGML_OP_MUL_MAT){
@@ -83,7 +85,7 @@ static void add(Params *p,Tensor *z,n2::Rows r){
 }
 // One graph executor, two lifetimes. A worker can start packing DOWN
 // before other workers finish reading the gate activation.
-static tfast::Input main_in,down_in;
+static tfast::Input main_in,down_in,main_second,down_second;
 static shard::Jobs gate_jobs,down_jobs,output_jobs;
 alignas(128) static unsigned char down[2*10752/32*34];
 static void pack(Tensor *x,void *q,n2::Rows r,tfast::Input& input){
@@ -91,9 +93,12 @@ static void pack(Tensor *x,void *q,n2::Rows r,tfast::Input& input){
     if(n2::team){
         // Avoid all cores writing adjacent unaligned 34-byte intermediates.
         alignas(128) unsigned char tmp[34*24];
-        if(r.len>768||r.len%32||r.start%32||x->ne[1]!=1)std::abort();
-        quant((const float*)x->data+r.start,tmp,r.len);
-        tfast::prepare(input,tmp,r.start,r.len,r.start/32);
+        if(r.len>768||r.len%32||r.start%32||x->ne[1]>(n2::mtp?2:1))std::abort();
+        for(int i=0;i<x->ne[1];i++){
+            quant((const float*)x->data+r.start+i*x->ne[0],tmp,r.len);
+            auto &dst=i==0?input:(&input==&main_in?main_second:down_second);
+            tfast::prepare(dst,tmp,r.start,r.len,r.start/32);
+        }
         return;
     }
     for(int i=0;i<x->ne[1];i++){
@@ -114,8 +119,15 @@ static n2::Rows project(Params *p,Tensor *y,const void *q){
     auto r=n2::rows(n2::rank(p->ith,p->nth),p->nth,m);
     if(n2::fast3){
         const auto *w=(const t32::Panel*)y->src[0]->data+(r.start/8)*(n/32);
-        tfast::dot(n,r.len,w,q==p->wdata?main_in:down_in,(float*)y->data+r.start);
-        if(!r.start)n2::b1++;
+        auto &x=q==p->wdata?main_in:down_in;
+        auto *out=(float*)y->data+r.start;
+        if(y->ne[1]==2){
+            tpair::mm(n,r.len,w,x,q==p->wdata?main_second:down_second,out,out+m);
+            if(!r.start)n2::both++;
+        }else{
+            tfast::dot(n,r.len,w,x,out);
+            if(!r.start)n2::b1++;
+        }
     }else nbflat::dot(n,m,r.start,r.len,y->src[0]->data,(float*)y->data+r.start,m,q,y->ne[1],(n/32)*34);
     return r;
 }

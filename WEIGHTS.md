@@ -37,3 +37,9 @@ This is an unofficial quantized derivative. The target, draft and optional low-r
 [T32 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.6)提供 `t32-v1.bin` 的 11 个顺序分片。拼接后 1377644640 字节，SHA-256 为 `e1fb2075a5235d8a15d0342b17178cbb359f39039be1597f6995c0c257f72ee7`。该文件只含 22 个物理层的 154 张线性权重，格式见 [打包程序](tests/pack_t32.py)。需要配合上述 G256 主模型使用。其余参数、嵌入和输出头继续使用原文件。两轮计算都保留。
 
 主模型的 BF16 权重直接进行带激活统计的量化。每连续 32 个值使用一个 binary16 比例和 32 个带符号的 3 位整数，包含比例时平均 3.5 位。修改后的权重使用原模型的 Apache-2.0 许可。精度和回答内容可能与 G256 有差异。
+
+## 可选的轻量 MTP 预测头
+
+[程序同版本的发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.13)提供 `mtp-v1.bin`，共 4,351,130 字节，SHA-256 为 `8c46a43dba80a133755b3a2691a770b54b94145f22800ed52514dc97da7362c7`。
+
+该预测头是独立训练的实验模型，使用 Nanbeige4.3-3B 的 T32 桌面回放作为教师。教师在脚本内的通用合成问题上生成序列，训练使用 78,977 个位置，留出 6,080 个位置选择训练轮次和置信门槛。权重与模型修改沿用 Apache-2.0 许可。未修改主模型的词表、采样或 T32 文件。只使用 `m1` 或 `m2` 才会额外下载此文件。原始权重清单不包含这一新增文件，校验和见 v0.1.13 的 SHA256SUMS-release.txt。

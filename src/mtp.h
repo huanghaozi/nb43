@@ -1,0 +1,103 @@
+// One extra token, conditional on the preceding final state and the
+// latest committed ID. Only the main model is allowed to commit output.
+#pragma once
+#include "placement.h"
+#include "ggml.h"
+#include <arm_neon.h>
+#include <cmath>
+#include <vector>
+#include <algorithm>
+namespace mtp {
+constexpr int D=3072,H=192,V=4096,N=166144;
+struct State {
+    alignas(128) float row[2][D];
+    int cols=0;
+};
+inline State state;
+// Called by the main worker before the original output projection.
+// Inputs are complete, including both rows of a speculative graph.
+inline void capture(ggml_tensor *node){
+    auto *x=node->src[1];
+    if(!x||x->type!=GGML_TYPE_F32||x->ne[0]!=D||
+       !ggml_is_contiguous(x)||x->ne[1]<1||x->ne[1]>2||
+       ggml_nrows(x)!=x->ne[1])return;
+    state.cols=x->ne[1];
+    memcpy(state.row,x->data,state.cols*D*sizeof(float));
+}
+// FP16 parameters, FP32 sums. The 192 hidden units and 4096 logits
+// do not replace or prune the target vocabulary.
+inline float dot(const __fp16 *w,const float *x,int n){
+    float32x4_t a={},b={},c={},d={};
+    for(int j=0;j<n;j+=16){
+        auto lo=vld1q_f16(w+j),hi=vld1q_f16(w+j+8);
+        a=vfmaq_f32(a,vcvt_f32_f16(vget_low_f16(lo)),vld1q_f32(x+j));
+        b=vfmaq_f32(b,vcvt_f32_f16(vget_high_f16(lo)),vld1q_f32(x+j+4));
+        c=vfmaq_f32(c,vcvt_f32_f16(vget_low_f16(hi)),vld1q_f32(x+j+8));
+        d=vfmaq_f32(d,vcvt_f32_f16(vget_high_f16(hi)),vld1q_f32(x+j+12));
+    }
+    return vaddvq_f32(vaddq_f32(vaddq_f32(a,b),vaddq_f32(c,d)));
+}
+struct Head {
+    std::vector<__fp16> w;
+    std::vector<int> ids,lookup;
+    float gate=0;
+    bool load(){
+        auto *file=fopen(getenv("NB_MTP"),"rb");
+        if(!file)return false;
+        char magic[8];uint32_t h[3];
+        ids.resize(V);lookup.assign(N,V);
+        w.resize(D*H+H+(V+1)*H*2+(V+1));
+        bool ok=fread(magic,1,8,file)==8&&!memcmp(magic,"NB43MTP",8)&&
+            fread(h,4,3,file)==3&&h[0]==D&&h[1]==H&&h[2]==V&&
+            fread(&gate,4,1,file)==1&&gate>0&&gate<100&&
+            fread(ids.data(),4,V,file)==V&&fread(w.data(),2,w.size(),file)==w.size()&&
+            fgetc(file)==EOF;
+        fclose(file);
+        if(!ok)return false;
+        for(int i=0;i<V;i++){
+            if(ids[i]<0||ids[i]>=166100||lookup[ids[i]]!=V)return false;
+            lookup[ids[i]]=i;
+        }
+        return true;
+    }
+    int predict(int row,int id,bool &strong) const {
+        if(row<0||row>=state.cols||id<0||id>=N)return -1;
+        alignas(128) float z[H];
+        const __fp16 *a=w.data(),*bias=a+H*D,*emb=bias+H,*out=emb+(V+1)*H,*b=out+(V+1)*H;
+        for(int i=0;i<H;i++)
+            z[i]=std::max(0.f,dot(a+i*D,state.row[row],D)+float(bias[i])+float(emb[lookup[id]*H+i]));
+        int winner=-1;
+        float first=-INFINITY,second=-INFINITY;
+        for(int i=0;i<V;i++){
+            float v=dot(out+i*H,z,H)+float(b[i]);
+            if(v>first){second=first;first=v;winner=i;}
+            else if(v>second)second=v;
+        }
+        const float other=dot(out+V*H,z,H)+float(b[V]);
+        strong=first-std::max(second,other)>=gate;
+        return winner>=0?ids[winner]:-1;
+    }
+};
+struct Stats {
+    int evaluated=0,right=0,confident=0,correct=0,rollback=0;
+    int singles=0,pairs=0;
+    int64_t propose=0,single=0,pair=0;
+    void record(int pred,int id,bool strong){
+        if(pred<0)return;
+        evaluated++;right+=pred==id;
+        confident+=strong;correct+=strong&&pred==id;
+    }
+    void report(int hits,unsigned long shared,float gate){
+        const double overhead=propose*.001/std::max(1,evaluated);
+        fprintf(stderr,"MTP mode=%s top1=%d/%d high=%d/%d margin=%.3f head_ms=%.3f rollback=%d\n",
+            n2::trial_mtp?"probe":"gated",right,evaluated,correct,confident,gate,overhead,rollback);
+        const double base=.001*single/std::max(1,singles),cost=.001*pair/std::max(1,pairs);
+        fprintf(stderr,"VERIFY single=%d single_ms=%.3f pairs=%d pair_ms=%.3f hit=%d mm=%lu/%d\n",
+            singles,base,pairs,cost,hits,shared,308*pairs);
+        if(pairs&&singles&&cost>0&&base>0){
+            fprintf(stderr,"BUDGET break_pct=%.1f goal40_pct=%.1f perfect_tps=%.2f\n",
+                100*(cost/base-1),100*(cost/25-1),2000/cost);
+        }
+    }
+};
+}

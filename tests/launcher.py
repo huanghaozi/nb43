@@ -39,7 +39,8 @@ class Test(unittest.TestCase):
                   "BLOCK new ms/t ffn=17 attn_path=8 head=3 rest=1 n=14",
                   "SPLIT new ms/t gate_up=10.0 down=5.0 qkv_attn=3 o=2",
                   "FLOW ffn=704 qhelp=704 rms=1440 fallback=0 prefix_rows_pct=62",
-                  "PROPOSE head_same=1 top1=1/31", "SHARE ms S=1/1 F=1/1 P=2/2 same=1",
+                  "MTP mode=probe top1=4/26", "VERIFY single=16 pairs=7",
+                  "BUDGET perfect_tps=38.0", "PROPOSE head_same=1 top1=1/31", "SHARE ms S=1/1 F=1/1 P=2/2 same=1",
                   "MATCH net_each=14 base_tps=30 new_tps=31"):
             self.assertEqual(b.metric_line(s),s)
         self.assertEqual(b.metric_line("DFLASH path=/tmp/a n=b file n=20 tps=13"),
@@ -47,7 +48,7 @@ class Test(unittest.TestCase):
         self.assertEqual(b.metric_line("DFLASH path=/tmp/q"),"DFLASH incomplete")
 
     def test_kv_teams(self):
-        for mode,n in [("r",24),("ab",24),("24",24),("z16",16)]:
+        for mode,n in [("m1",24),("m2",24),("r",24),("ab",24),("24",24),("z16",16)]:
             a = SimpleNamespace(mode=mode, plain=False, single=False, fast=False,
                                 lane=False, b1="auto", n=32, ref_prep=False, ref_head=False)
             self.assertEqual(b.configuration(a), (n,False,True))
@@ -61,6 +62,24 @@ class Test(unittest.TestCase):
             a.n = 64
             with self.assertRaises(RuntimeError):
                 b.lane_mode(a,True,set())
+
+    def test_mtp_release(self):
+        # The checkpoint must come from the same verified release as the
+        # runner, including when HF is used for the original main model.
+        body=b"mtp checkpoint"
+        files={b.MTP:dict(bytes=len(body),sha256=digest(body),parts=[b.MTP])}
+        parts={b.MTP:[len(body),digest(body)]}
+        def fill(f,offset,url,size,key):
+            self.assertEqual(url,b.URL+b.VERSION+"/"+b.MTP)
+            self.assertEqual((offset,size,key),(0,len(body),digest(body)))
+            f.write(body)
+        with tempfile.TemporaryDirectory() as path, patch.object(b,"HOME",Path(path)), \
+                patch.object(b,"FILES",files),patch.object(b,"PARTS",parts), \
+                patch.object(b,"fetch",side_effect=fill) as get,patch.object(b.shutil,"which",return_value="wget"):
+            b.install(b.MTP,hf=True)
+            b.install(b.MTP)
+            self.assertEqual(get.call_count,1)
+            self.assertEqual((Path(path)/b.MTP).read_bytes(),body)
 
     def test_t32_release(self):
         with tempfile.TemporaryDirectory() as path:

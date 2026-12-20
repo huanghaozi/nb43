@@ -6,6 +6,7 @@
 #include "t32_check.h"
 #include "team_time.h"
 #include "relay_probe.h"
+#include "mtp.h"
 static ggml_threadpool_t attach_pool(llama_context *ctx,llama_context *draft) {
     auto cfg=ggml_threadpool_params_default(n2::width);
     cfg.strict_cpu=true;
@@ -35,6 +36,10 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         fprintf(stderr,"trial requires 32 outputs and SVE2 VL=128\n");
         return 21;
     }
+    mtp::Head future;
+    mtp::Stats stats;
+    int committed_row=-1;
+    if(n2::mtp&&!future.load())return 30;
     auto pool=attach_pool(ctx,nullptr);
     common_batch batch(ctx);
     if(n2::relay_test){
@@ -70,7 +75,21 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         const int pos=int(ids.size())-1+done;
         const int64_t tick=n2::reuse?ggml_time_us():0;
         int guess=-1;
-        if(n2::reuse&&done>=4&&done+1<limit&&tries-hits<4){
+        int proposal=-1;
+        bool high=false;
+        int64_t model_begin=tick;
+        if(n2::mtp){
+            if(done>=4&&done+1<limit){
+                proposal=future.predict(committed_row,id,high);
+                if(proposal<0||llama_vocab_is_eog(vocab,proposal))return 31;
+                // One pair every three calls in diagnostic mode. In live
+                // mode an uncertain proposal leaves the original graph intact.
+                if(n2::trial_mtp?((rounds-4)%3==1):high)guess=proposal;
+                model_begin=ggml_time_us();
+                stats.propose+=model_begin-tick;
+            }
+            mtp::state.cols=0;
+        }else if(n2::reuse&&done>=4&&done+1<limit&&tries-hits<4){
             guess=nbguess::next(history);
             if(guess>=0&&llama_vocab_is_eog(vocab,guess))guess=-1;
         }
@@ -88,6 +107,11 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
             penalty.apply(logits,{});
             id=max_neon(logits,llama_vocab_n_tokens(vocab));
             if(id<0)return 12;
+            if(n2::mtp){
+                if(mtp::state.cols!=(guess>=0?2:1))return 32;
+                if(!j)stats.record(proposal,id,high);
+                committed_row=j;
+            }
             if(llama_vocab_is_eog(vocab,id)){eos=true;break;}
             if(n2::reuse)history.push_back(id);
             if(relay::run)relay::run->ids[done]=id;
@@ -113,6 +137,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
                 if(id!=guess){
                     // pos is consumed. Discard only the unaccepted candidate
                     // before processing the real next token at pos+1.
+                    if(n2::mtp)++stats.rollback;
                     if(!llama_memory_seq_rm(llama_get_memory(ctx),0,pos+1,-1))return 27;
                     break;
                 }
@@ -120,6 +145,11 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
             }
         }
         if(guess>=0){pair_us+=ggml_time_us()-tick;pair_out+=done-before;}
+        if(n2::mtp&&before>=4){
+            const int64_t finish=ggml_time_us();
+            if(guess>=0){stats.pairs++;stats.pair+=finish-tick;}
+            else if(!eos){stats.singles++;stats.single+=finish-model_begin;}
+        }
     }
     double sec=(ggml_time_us()-generated)*1.e-6;
     nbdiag::mode.store(NB_OFF);
@@ -127,7 +157,9 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     if(n2::tuned){
         fprintf(stderr,"\nWEIGHT type=%s layer_MB=%.2f head_MB=287.10\n",
              n2::three?"T32":"G256",n2::three?n2::low_bytes.load()*2.e-6:3198.07488);
-        if(n2::reuse){
+        if(n2::mtp){
+            stats.report(hits,n2::both.load()-initial_pairs,future.gate);
+        }else if(n2::reuse){
             const auto shared=n2::both.load()-initial_pairs;
             // A conservative logical budget counts both vocabulary scans.
             const double body=n2::three?n2::low_bytes.load()*2.:3198074880.;

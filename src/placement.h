@@ -28,6 +28,7 @@ inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
 inline bool parallel_prep,paired_head,lane_weights,lane_trial,measure;
 inline bool tuned,skew;
 inline const char *three;
+inline bool mtp,trial_mtp;
 inline bool relay_test,reuse,fast3,team,dual_opt,crosscheck,stream,flow;
 inline std::atomic<unsigned> prefix_ffn{},helper_q{},fast_norm{},guard_norm{};
 inline std::atomic<unsigned> early{},priv_ffn{};
@@ -95,7 +96,9 @@ inline bool configure(int n){
     tuned=getenv("NB_TUNE")!=nullptr;
     skew=tuned&&!getenv("NB_EQUAL");
     three=getenv("NB_T32");
-    reuse=getenv("NB_REUSE")!=nullptr;
+    mtp=getenv("NB_MTP")!=nullptr;
+    trial_mtp=mtp&&getenv("NB_MTP_TRIAL")!=nullptr;
+    reuse=mtp||getenv("NB_REUSE")!=nullptr;
     fast3=getenv("NB_FAST3")!=nullptr;
     team=getenv("NB_TEAM")!=nullptr;
     if(team&&(!fast3||!tuned||!dual||(width!=16&&width!=24)))return false;
@@ -107,7 +110,8 @@ inline bool configure(int n){
     if((width==24&&!team)||(dual_opt&&(!team||width!=24))||(crosscheck&&!dual_opt))return false;
     relay_test=getenv("NB_RELAY")!=nullptr;
     if(relay_test&&(!team||width!=24||dual_opt))return false;
-    if(fast3&&(!three||reuse))return false;
+    if(mtp&&(!team||width!=24||dual_opt||relay_test||getenv("NB_REUSE")))return false;
+    if(fast3&&(!three||(reuse&&!mtp)))return false;
     if((three||reuse) && !tuned)return false;
     if((measure||tuned) && (!lane_weights||!dual||(width!=16&&!team)||!parallel_prep))return false;
     if(tuned && (measure||strcmp(getenv("NB_LANE"),"fixed")||getenv("NB_FLAT_ASSERT")))return false;
