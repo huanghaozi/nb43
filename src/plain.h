@@ -3,6 +3,7 @@
 #include "flat1.h"
 #include "diagnose.h"
 #include "lookup.h"
+#include "t32_check.h"
 static ggml_threadpool_t attach_pool(llama_context *ctx,llama_context *draft) {
     auto cfg=ggml_threadpool_params_default(n2::width);
     cfg.strict_cpu=true;
@@ -147,5 +148,6 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     llama_detach_threadpool(ctx);
     ggml_threadpool_free(pool);
     if(n2::measure&&done==32)nbdiag::scan();
+    if(n2::fast3&&done==32&&!tcheck::report())return 28;
     return 0;
 }

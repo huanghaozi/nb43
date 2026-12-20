@@ -3,6 +3,7 @@
 #pragma once
 #include "vec.h"
 #include "ops.h"
+#include "t32_fast.h"
 namespace nbgroup {
 using Tensor=ggml_tensor;
 using Params=ggml_compute_params;
@@ -36,24 +37,32 @@ static void add(Params *p,Tensor *z,n2::Rows r){
     }
     if(!p->ith)n2::residual.fetch_add(1,std::memory_order_relaxed);
 }
-static void pack(Tensor *x,void *q,n2::Rows r){
+// One graph executor, two lifetimes. A worker can start packing DOWN
+// before other workers finish reading the gate activation.
+static tfast::Input main_in,down_in;
+static void pack(Tensor *x,void *q,n2::Rows r,tfast::Input& input){
     auto quant=ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
     for(int i=0;i<x->ne[1];i++){
         int off=r.start+i*x->ne[0];
         quant((const float*)x->data+off,(char*)q+(off/32)*34,r.len);
     }
+    if(n2::fast3)tfast::prepare(input,q,r.start,r.len);
 }
 static void prepare(Params *p,Tensor *x){
     // Both 3072 and 6144 divide into 16 complete sequences of Q8 blocks.
     const int len=x->ne[0]/16;
-    pack(x,p->wdata,{p->ith*len,len});
+    pack(x,p->wdata,{p->ith*len,len},main_in);
     if(!p->ith)n2::prep1.fetch_add(1,std::memory_order_relaxed);
     ggml_barrier(p->threadpool);
 }
 static n2::Rows project(Params *p,Tensor *y,const void *q){
     const int n=y->src[0]->ne[0],m=y->ne[0];
     auto r=n2::rows(n2::rank(p->ith,16),16,m);
-    nbflat::dot(n,m,r.start,r.len,y->src[0]->data,(float*)y->data+r.start,m,q,y->ne[1],(n/32)*34);
+    if(n2::fast3){
+        const auto *w=(const t32::Panel*)y->src[0]->data+(r.start/8)*(n/32);
+        tfast::dot(n,r.len,w,q==p->wdata?main_in:down_in,(float*)y->data+r.start);
+        if(!r.start)n2::b1++;
+    }else nbflat::dot(n,m,r.start,r.len,y->src[0]->data,(float*)y->data+r.start,m,q,y->ne[1],(n/32)*34);
     return r;
 }
 static int ffn(Params *p,Tensor **v,int left){
@@ -68,13 +77,19 @@ static int ffn(Params *p,Tensor **v,int left){
     // until every worker has finished both reads. Never pack over it.
     alignas(128) static unsigned char down[2*10752/32*34];
     prepare(p,x);
+    if(n2::fast3&&!p->ith&&n2::gate_count<22){
+        // Capture one real activation and non-owning pointers for a bounded
+        // post-run check. No extra work on the weights in the timed path.
+        if(!n2::gate_count)memcpy(n2::gate_q,p->wdata,sizeof(n2::gate_q));
+        n2::gate[n2::gate_count++]=a->src[0]->data;
+    }
     const auto r=project(p,a,p->wdata);
     project(p,b,p->wdata);
     for(int i=0;i<x->ne[1];i++){
         int off=r.start+i*10752;
         ggml_vec_swiglu_f32(r.len,(float*)s->data+off,(float*)a->data+off,(float*)b->data+off);
     }
-    pack(s,down,r);
+    pack(s,down,r,down_in);
     ggml_barrier(p->threadpool);
     const auto out=project(p,d,down);
     if(residual)add(p,v[4],out);

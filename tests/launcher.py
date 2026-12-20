@@ -17,7 +17,7 @@ def digest(data):
 
 class Test(unittest.TestCase):
     def test_lookup_modes(self):
-        for mode in ("n", "t"):
+        for mode in ("n", "t", "x"):
             a = SimpleNamespace(mode=mode, plain=False, single=False, fast=False,
                                 lane=False, b1="auto", n=32, ref_prep=False, ref_head=False,
                                 equal=False, solo=False)
@@ -28,7 +28,7 @@ class Test(unittest.TestCase):
                 b.lane_mode(a, True, set())
             a.n = 32
             a.solo = True
-            if mode == "n":
+            if mode != "t":
                 with self.assertRaises(RuntimeError):
                     b.configuration(a)
             else:
@@ -39,7 +39,7 @@ class Test(unittest.TestCase):
             d = Path(path)
             files = {b.T32:dict(bytes=3,sha256=digest(b"xyz"),parts=["test-part"])}
             def fill(f, offset, url, size, key):
-                self.assertEqual(url,b.URL+b.VERSION+"/test-part")
+                self.assertEqual(url,b.URL+"v0.1.6/test-part")
                 f.write(b"xyz")
             with patch.object(b,"HOME",d), patch.object(b,"FILES",files), \
                     patch.object(b,"PARTS",{"test-part":[3,digest(b"xyz")]}), \

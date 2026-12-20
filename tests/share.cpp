@@ -3,6 +3,7 @@
 #include "flat1.h"
 #include "nb43_flat.h"
 #include "t32.h"
+#include "t32_fast.h"
 #include "two.h"
 #include "lookup.h"
 #include <vector>
@@ -59,6 +60,15 @@ int main(int argc,char **argv){
             for(int i=0;i<2;i++){
                 auto x=q.data()+i*pitch;
                 t32::dot<1>(n,m,p.data(),x,pitch,b.data()+i*bs,bs);
+                tfast::Input in;
+                for(int block=0;block<blocks;block+=3)tfast::prepare(in,x,block*32,96);
+                vector<float> actual(m),control(m);
+                vector<tfast::Open> full(p.size());
+                tfast::open_tile(p.data(),full.data(),int(p.size()));
+                tfast::dot(n,m,p.data(),in,actual.data());
+                tfast::dot(n,m,full.data(),in,control.data());
+                assert(!memcmp(actual.data(),b.data()+i*bs,4*m));
+                assert(!memcmp(control.data(),actual.data(),4*m));
                 nb43_lane_neon(n,m,w.data(),d.data(),x,e.data()+i*bs);
                 for(int r=0;r<m;r++){
                     float y=0;
@@ -79,5 +89,5 @@ int main(int argc,char **argv){
         }
     }
     fclose(fp);
-    printf("PASS %d each: T32 one/two vs scalar, G256 paired vs single, prefill unpack and lookup\n",seen);
+    printf("PASS %d each: T32 fast/open/one/two vs scalar, G256 paired vs single, prefill unpack and lookup\n",seen);
 }
