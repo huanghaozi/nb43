@@ -4,6 +4,7 @@
 #include "nb43_flat.h"
 #include "t32.h"
 #include "t32_fast.h"
+#include "t32_stream.h"
 #include "two.h"
 #include "lookup.h"
 #include <vector>
@@ -69,6 +70,14 @@ int main(int argc,char **argv){
                 tfast::dot(n,m,full.data(),in,control.data());
                 assert(!memcmp(actual.data(),b.data()+i*bs,4*m));
                 assert(!memcmp(control.data(),actual.data(),4*m));
+                // Test the exact shapes used by the node-local tail queues.
+                for(int r=0;r<m;r+=8){
+                    auto src=p.data()+r/8*blocks;
+                    if(n==3072)tstream::dot<3072>(8,src,in,control.data()+r);
+                    if(n==6144)tstream::dot<6144>(8,src,in,control.data()+r);
+                    if(n==10752)tstream::dot<10752>(8,src,in,control.data()+r);
+                }
+                assert(!memcmp(control.data(),actual.data(),4*m));
                 nb43_lane_neon(n,m,w.data(),d.data(),x,e.data()+i*bs);
                 for(int r=0;r<m;r++){
                     float y=0;
@@ -89,5 +98,5 @@ int main(int argc,char **argv){
         }
     }
     fclose(fp);
-    printf("PASS %d each: T32 fast/open/one/two vs scalar, G256 paired vs single, prefill unpack and lookup\n",seen);
+    printf("PASS %d each: T32 stream/fast/open/one/two vs scalar, G256 paired vs single, prefill unpack and lookup\n",seen);
 }

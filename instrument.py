@@ -20,13 +20,18 @@ void ggml_barrier(struct ggml_threadpool * tp) {
     uint64_t t = nb_current ? nb_now() : 0;
     if (nb_dual_ith >= 0) nb_dual_wait(nb_dual_ith);
     else nb_orig_barrier(tp);
-    if (nb_current) nb_current->inner += nb_now() - t;
+    if (nb_current) {
+        nb_last_end=nb_now();
+        nb_last_wait=nb_last_end-t;
+        nb_current->inner += nb_last_wait;
+    }
 }
 """ + source[at:]
 loop = "    for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort,"
 replace(loop, """    const int nb_mode = (params.nth == 16 || params.nth == 24) ? nb_stage_now() : NB_OFF;
     const bool nb_dual = params.nth == 24 && (nb_mode == NB_DUAL || nb_mode == NB_DUAL_TRACE);
-    nb_dual_ith = nb_dual ? state->ith : -1;
+    const bool nb_stream = nb_dual && nb_stream_enabled();
+    nb_dual_ith = nb_dual && !nb_stream ? state->ith : -1;
     int nb_packed_idx = -1;
 """ + loop)
 # Restore the pool's own final rendezvous, including no-op/abort paths.
@@ -37,6 +42,7 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
         """        uint64_t begin = 0;
         if (nb_mode == NB_TRACE || nb_mode == NB_TEAM_TRACE || nb_mode == NB_DUAL_TRACE) {
             nb_current = &(nb_dual ? nb_alt : nb_workers)[state->ith].part[nb_class(node)];
+            nb_last_end=0;
             begin = nb_now();
         }
         int n_fused = 0;
@@ -46,7 +52,7 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
         }
         if ((nb_mode == NB_TUNE || nb_mode == NB_TEAM_TRACE || nb_dual) && !params.use_ref && node->op == GGML_OP_MUL_MAT &&
             !cplan->abort_callback) {
-            int flags = nb_dual && nb_packed_idx == node_n ? 1 : 0;
+            int flags = (nb_dual && nb_packed_idx == node_n ? 1 : 0) | (nb_stream ? 4 : 0);
             if (nb_dual && node->ne[0] == 10752 && node_n+3 < cgraph->n_nodes &&
                 ggml_node_has_n_uses(cgraph,node_n,1) && ggml_node_has_n_uses(cgraph,node_n+1,1) &&
                 ggml_node_has_n_uses(cgraph,node_n+2,1)) flags |= 2;
@@ -70,6 +76,10 @@ replace(edge, """        struct nb_times *record = nb_current;
             const uint64_t finish = nb_now();
             record->total += finish - begin;
             record->outer += finish - before_sync;
+            if (nb_last_end) {
+                record->tail += before_sync - nb_last_end;
+                record->mid += nb_last_wait;
+            }
             record->calls++;
         }""")
 Path("rt/cpu_meter.c").write_text(source)

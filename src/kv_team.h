@@ -43,45 +43,63 @@ static void write_head(Tensor *cache,int head){
 }
 struct alignas(128) Signal {std::atomic<unsigned> seq{0};};
 static Signal ready[24];
-static void piece(Tensor *y,int row,int len){
+static void piece(Tensor *y,int row,int len,bool stream){
     const auto *w=(const t32::Panel*)y->src[0]->data+(row/8)*96;
-    tfast::dot(3072,len,w,main_in,(float*)y->data+row);
+    if(stream)tstream::dot<3072>(len,w,main_in,(float*)y->data+row);
+    else tfast::dot(3072,len,w,main_in,(float*)y->data+row);
     if(!row)n2::b1++;
 }
-static int kv_team(Params *p,Tensor **v,int left){
+static int kv_team(Params *p,Tensor **v,int left,bool stream){
     const int slot=n2::rank(p->ith,p->nth),team=p->nth/8,group=slot/team;
     const int first=team*group,len=6144/p->nth;
     // The mask, IDs and input are immutable. Members 0/1 own the entire
     // K/V head respectively, sharing it only with their own local group.
     Params own=*p;
-    own.ith=slot;
+    own.ith=stream?shard::owner(slot):slot;
     const unsigned epoch=ready[slot].seq.load(std::memory_order_relaxed)+1;
     if(slot==first){
-        piece(v[5],128*group,128);
+        piece(v[5],128*group,128,stream);
         alignas(128) static float key_workspace[8*256];
         Params kp=*p;kp.nth=8;kp.ith=group;kp.wdata=key_workspace;kp.wsize=sizeof(key_workspace);
         ggml_compute_forward_rope(&kp,v[7]);
         write_head(v[9],group);
     }else if(slot==first+1){
-        piece(v[3],128*group,128);
+        piece(v[3],128*group,128,stream);
         write_head(v[11],group);
     }
+    // On 24 workers, the middle Q fragment includes both neighbours'
+    // boundary rows. Publish it before the two outer RoPE slices use it.
+    // Each of those outer slices still owns exactly two complete heads.
+    if(stream){
+        const auto q=shard::query(slot);
+        piece(v[0],q.start,q.len,true);
+    }
     ready[slot].seq.store(epoch,std::memory_order_release);
-    piece(v[0],slot*len,len);
-    ggml_compute_forward_rope(&own,v[2]);
-    // No producer can enter a later epoch before the global O barrier.
+    if(!stream){
+        piece(v[0],slot*len,len,false);
+        ggml_compute_forward_rope(&own,v[2]);
+    }
     const int mode=nb_stage_now();
     const uint64_t before=(mode==NB_TEAM_TRACE||mode==NB_DUAL_TRACE)?nb_now():0;
-    for(int peer=first;peer<first+2;peer++)
+    // Each outer worker needs only the middle fragment and its peer's KV
+    // publication. No producer reaches a later epoch before the O barrier.
+    for(int peer=first;peer<first+(stream?3:2);peer++)
         while(ready[peer].seq.load(std::memory_order_acquire)!=epoch)asm volatile("yield");
     if(before)(mode==NB_DUAL_TRACE?nb_alt:nb_workers)[p->ith].kv_wait+=nb_now()-before;
+    if(stream)ggml_compute_forward_rope(&own,v[2]);
     nb_team_heads(&own,v[18]);
-    // O uses a different input buffer. Peers may still be projecting Q.
-    pack(v[19],down, {slot*len,len},down_in);
+    if(stream){
+        const int start=own.ith*len;
+        tstream::pack((const float*)v[19]->data+start,down_in,start,len);
+        hint_ffn(p,v[20],true);
+    }else pack(v[19],down,{slot*len,len},down_in);
     ggml_barrier(p->threadpool);
-    const auto r=project(p,v[20],down);
     const bool residual=left>21&&add_ok(v[20],v[21]);
-    if(residual)add(p,v[21],r);
+    if(stream)stream_out<6144>(output_jobs,p,v[20],residual?v[21]:nullptr);
+    else{
+        const auto r=project(p,v[20],down);
+        if(residual)add(p,v[21],r);
+    }
     if(!p->ith){
         n2::qkv++;n2::grouped++;n2::prep1++;
     }

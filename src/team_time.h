@@ -27,6 +27,7 @@ struct Run{
 static void detail(const char *label,nb_worker *workers,int count){
     if(count<=0)return;
     double local=0,cost[NB_PARTS]={},wait[NB_PARTS]={},active[2][NB_PARTS]={};
+    double tail[NB_PARTS]={},mid[NB_PARTS]={},outer[NB_PARTS]={};
     const double scale=1.e-6/(n2::width*count);
     for(int i=0;i<n2::width;i++){
         local+=scale*workers[i].kv_wait;
@@ -34,6 +35,9 @@ static void detail(const char *label,nb_worker *workers,int count){
         for(int j=0;j<NB_PARTS;j++){
             const auto& x=workers[i].part[j];
             cost[j]+=scale*x.total;
+            tail[j]+=scale*x.tail;
+            mid[j]+=scale*x.mid;
+            outer[j]+=scale*x.outer;
             wait[j]+=scale*(x.outer+x.inner);
             active[node][j]+=2*scale*(x.total-x.outer-x.inner);
         }
@@ -44,6 +48,16 @@ static void detail(const char *label,nb_worker *workers,int count){
     fprintf(stderr,"SYNC %s included_ms/t ffn=%.3f attn_global=%.3f kv_local=%.3f other=%.3f ffn_work_A=%.3f B=%.3f\n",
         label,wait[NB_UP]+wait[NB_DOWN],wait[NB_QO]+wait[NB_ATTN]+wait[NB_KV],
         local,wait[NB_OTHER]+wait[NB_HEAD],active[0][NB_UP]+active[0][NB_DOWN],active[1][NB_UP]+active[1][NB_DOWN]);
+    // A full fused group has a last internal barrier before DOWN or O.
+    // Include local group waits only in SYNC, not in the QKV work estimate.
+    if(n2::stream && workers[0].part[NB_UP].calls==44u*count &&
+       workers[0].part[NB_QO].calls==44u*count && !workers[0].part[NB_ATTN].calls &&
+       !workers[0].part[NB_DOWN].calls){
+        fprintf(stderr,"SPLIT %s ms/t gate_up=%.3f down=%.3f qkv_attn=%.3f o=%.3f wait_down=%.3f wait_ffn_end=%.3f wait_o=%.3f wait_attn_end=%.3f\n",
+            label,ffn-wait[NB_UP]-wait[NB_DOWN]-tail[NB_UP],tail[NB_UP],
+            at-wait[NB_QO]-wait[NB_KV]-wait[NB_ATTN]-local-tail[NB_QO],tail[NB_QO],
+            mid[NB_UP],outer[NB_UP],mid[NB_QO],outer[NB_QO]);
+    }
 }
 static void report(int rounds,int done,Run& r){
     fprintf(stderr,"TEAM width=%d groups=%u/%d heads_per_cpu=%d q_A=%d early=%u private=%u\n",

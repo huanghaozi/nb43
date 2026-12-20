@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.9"
+VERSION = "v0.1.10"
 T32_RELEASE = "v0.1.6"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
@@ -233,7 +233,7 @@ EXTRA = {
 FILES, PARTS = MANIFEST["files"], MANIFEST["parts"]
 FILES.update(EXTRA["files"])
 PARTS.update(EXTRA["parts"])
-FILES[BIN] = dict(bytes=9004864, sha256="4038e3000ced8300ca654deac13fbdb32ab6851a3907d53c222c822de8f8dc97", parts=["nb43"])
+FILES[BIN] = dict(bytes=9011520, sha256="18af022b0486696581989b4dce1e3d2ba1ae4d0665580450f53dd328bcf4f959", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -607,7 +607,7 @@ def monitor(command, env, mask, timeout, paths, before):
     print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
             "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ", "LANE ", "PAIR ",
-            "TEAM ", "BLOCK ", "SYNC ", "MATCH ", "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "HOT ", "STREAM ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
+            "TEAM ", "BLOCK ", "SYNC ", "SPLIT ", "MATCH ", "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "HOT ", "STREAM ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
     metrics = [metric_line(x) for x in lines if x.startswith(keep)]
     print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
@@ -731,7 +731,9 @@ def run(args):
     if args.mode in TEAMS:
         print("TEAM", n//2, "+", n//2, "T32 CPU only, no draft or lookup. One decode, no follow-up sweeps.", flush=True)
     if args.mode == "ab":
-        print("AB mixed decode. Compare MATCH after four warm-up tokens. Both paths use 12+12.", flush=True)
+        print("AB 12+12. MATCH compares v0.1.8 path and new kernels after four warm-up tokens. RATE is mixed.", flush=True)
+    if args.mode == "24":
+        print("New kernels only. RATE = steady, PLAIN = full decode. Use ab for MATCH.", flush=True)
     for key in [BIN, MAIN] + ([T32] if args.mode in ("t","x",*TEAMS) else []) + ([] if plain else [DRAFT]) + ([COARSE] if args.fast else []):
         install(key, args.hf)
     timeout = 45 if smoke else (120 if ctx <= 2048 else 180)
@@ -754,6 +756,7 @@ def run(args):
                 env["NB_TEAM"] = "1"
             if args.mode in ("24","ab"):
                 env["NB_DUAL_OPT"] = "1"
+                env["NB_STREAM"] = "1"
             if args.mode == "ab":
                 env["NB_CROSS"] = "1"
             if args.mode == "n" or (args.mode=="t" and not args.solo):

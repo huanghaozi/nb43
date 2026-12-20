@@ -28,7 +28,7 @@ inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
 inline bool parallel_prep,paired_head,lane_weights,lane_trial,measure;
 inline bool tuned,skew;
 inline const char *three;
-inline bool reuse,fast3,team,dual_opt,crosscheck;
+inline bool reuse,fast3,team,dual_opt,crosscheck,stream;
 inline std::atomic<unsigned> early{},priv_ffn{};
 inline std::atomic<unsigned> grouped{};
 inline const void *gate[22];
@@ -100,6 +100,8 @@ inline bool configure(int n){
     if(team&&(!fast3||!tuned||!dual||(width!=16&&width!=24)))return false;
     dual_opt=getenv("NB_DUAL_OPT")!=nullptr;
     crosscheck=getenv("NB_CROSS")!=nullptr;
+    stream=getenv("NB_STREAM")!=nullptr;
+    if(stream&&!dual_opt)return false;
     if((width==24&&!team)||(dual_opt&&(!team||width!=24))||(crosscheck&&!dual_opt))return false;
     if(fast3&&(!three||reuse))return false;
     if((three||reuse) && !tuned)return false;
