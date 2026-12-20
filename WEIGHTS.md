@@ -1,0 +1,33 @@
+---
+license: apache-2.0
+language:
+- zh
+- en
+base_model:
+- Nanbeige/Nanbeige4.3-3B
+- Nanbeige/Nanbeige4.3-3B-Dflash2
+base_model_relation: quantized
+tags:
+- gguf
+- nanbeige
+- dflash2
+- cpu
+- arm64
+- speculative-decoding
+---
+
+# Nanbeige4.3-3B G256 与 DFlash2
+
+适配 [nb43 CPU 推理工具](https://github.com/huanghaozi/nb43) 的第三方本地量化。来源为 Nanbeige LLM Lab 的 [主模型](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) 与 [DFlash2 官方 GGUF](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF)。各文件均为修改版。许可和来源见 LICENSE、NOTICE。
+
+| 文件 | 用途 | 字节 |
+|---|---|---:|
+| main-G256.gguf | 已校准的目标模型，部分量化权重采用 G256 共享比例 | 2349956320 |
+| draft-G256.gguf | 配对的 5 层 DFlash2 草稿模型，不能单独回答问题 | 495264992 |
+| coarse-384.bin | 可选的秩 384 词表候选筛选矩阵，仅配合本仓库主模型 | 69182464 |
+
+G256 在选定的 Q4_0 线性层上让连续八个 32 元素块共享一个半精度比例。磁盘仍保留 GGUF 的块格式，运行时可无损重排这些块。量化本身有精度损失。语言模型头和词嵌入不假定共享同一格式。主模型来自本地 BF16 转换和校准，草稿由官方 BF16 GGUF 再量化。筛选矩阵由输出权重和激活统计拟合，格式为配套程序专用。
+
+建议直接使用配套启动器下载和检查 SHA-256，或手动下载三项并核对 SHA256SUMS。普通推理程序对 Nanbeige 和 DFlash2 的支持存在差异。启用候选预筛选或允许近似接受草稿都可能改变回答。模型可能产生事实错误、重复或计算错误。此处没有针对实际双节点主机的整模型吞吐承诺。
+
+This is an unofficial quantized derivative. The target, draft and optional low-rank shortlist are intended for the linked CPU runner. A draft block contains one anchor and up to seven proposed positions. Acceptance depends on the prompt and verification policy. Use generated, committed tokens when measuring throughput.

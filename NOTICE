@@ -1,0 +1,8 @@
+Derived from Nanbeige4.3-3B and Nanbeige4.3-3B-Dflash2 (Nanbeige LLM Lab).
+Upstream model cards and author credits:
+https://huggingface.co/Nanbeige/Nanbeige4.3-3B
+https://huggingface.co/Nanbeige/Nanbeige4.3-3B-Dflash2-GGUF
+Changes by huanghaozi: local GGUF conversion, calibrated target quantization,
+G256 shared-scale Q4_0 transformer matrices, quantized draft, and optional
+rank-384 output screening data. These are modified files, not official releases.
+License: Apache License 2.0. See LICENSE.

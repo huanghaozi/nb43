@@ -1,0 +1,12 @@
+/build*/
+/.llama/
+/nb43
+/nb43-data/
+/*.gguf
+/*.bin
+/*.part*
+*.log
+__pycache__/
+*.o
+*.pyc
+.ruff_cache/
