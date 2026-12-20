@@ -24,8 +24,8 @@ static bool convert(ggml_tensor *t,const void *data,size_t sz){
     uintptr_t a=(uintptr_t)t->data,b=(uintptr_t)data;
     if(a+sz>b&&b+sz>a)return false;
     if(sz!=count(n,m)*1152)return false;
-    n2::touch(t->data,count(n,m)*sizeof(Payload));
-    n2::touch((uint8_t*)t->data+count(n,m)*sizeof(Payload),count(n,m)*sizeof(Scales));
+    n2::touch(t->data,count(n,m)*sizeof(Payload),n2::WEIGHTS);
+    n2::touch((uint8_t*)t->data+count(n,m)*sizeof(Payload),count(n,m)*sizeof(Scales),n2::SCALES);
     if(!pack(n,m,data,t->data,sz))return false;
     unsigned long page=sysconf(_SC_PAGESIZE);
     if(page>=4096&&page<=65536&&!(page&(page-1))){

@@ -2,14 +2,14 @@
 
 一个面向 Linux ARM64 的单请求实验版。支持主模型独立生成和 DFlash2 推测解码，使用非思考模板。需要 ARMv8.6-A 级别 CPU，包含 FP16、DotProd、I8MM。SVE2 且向量长度为 128 位时，单位置 G256 矩阵自动选用固定宽度内核。其他向量长度回退到 NEON。只用 CPU。
 
-[下载程序](https://github.com/huanghaozi/nb43/releases/tag/v0.1.0) · [GitHub 权重分片](https://github.com/huanghaozi/nb43/releases/tag/weights-v1) · [Hugging Face 完整权重](https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF) · [模型来源与变更](WEIGHTS.md) · [SHA-256](SHA256SUMS) · [编译和验证](BUILD.md)
+[下载程序](https://github.com/huanghaozi/nb43/releases/tag/v0.1.1) · [GitHub 权重分片](https://github.com/huanghaozi/nb43/releases/tag/weights-v1) · [Hugging Face 完整权重](https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF) · [模型来源与变更](WEIGHTS.md) · [SHA-256](SHA256SUMS) · [编译和验证](BUILD.md)
 
 ## 第一次运行
 
 用普通用户进入有写权限且允许执行程序的目录，预留 4 GiB 磁盘。依赖 Python 3.9+ 和 GNU wget。若目录中已有同名脚本，请换一个新目录。无需 sudo、编译或安装 pip 包。
 
 ```sh
-wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.0/b.py
+wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.1/b.py
 python3 b.py s
 ```
 
@@ -28,6 +28,33 @@ python3 b.py s
 | `python3 b.py 8 --fast` | 4+4 线程，近似加速，另需约 69 MB 筛选矩阵 |
 
 每条命令只跑一次。请逐档观察，保持系统空闲。没有自动扫线程、并发请求、后台常驻或上传测试记录。若 SSH 卡顿，先停止，保留屏幕上最后几行。
+
+## 从 v0.1.0 升级或对比页面策略
+
+已经运行过旧版时，在原脚本目录用另一个文件名下载。保留原有的 `b.py`。两版共用权重目录，新程序约 9 MB，脚本名 `c.py` 和本版 `b.py` 的内容完全相同。
+
+```sh
+wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.1/c.py
+python3 c.py p
+```
+
+`p` 等同于 `d --plain`，只运行一次 2+2 线程主模型解码，默认 1024 上下文、32 个输出上限。以下是可单独使用的短命令，均不加载草稿。
+
+| 命令 | CPU 布局 | 双节点重排区的页面策略 |
+|---|---|---|
+| `python3 c.py p` | 2+2 | 请求使用基础页 |
+| `python3 c.py p --system-pages` | 2+2 | 遵循系统默认，保留分片 |
+| `python3 c.py a` | 单节点 4 | 遵循系统默认 |
+| `python3 c.py a8` | 单节点 8 | 遵循系统默认 |
+| `python3 c.py p8` | 4+4 | 请求使用基础页 |
+| `python3 c.py p16` | 8+8 | 请求使用基础页 |
+
+本版在双节点模式下，只对新分配的 CPU 重排缓冲区内部整页调用 `madvise(MADV_NOHUGEPAGE)`，然后由两组 CPU 分别首次写入对应的权重分片。目的是让相邻分片有机会按基础页独立放置。没有修改宿主机透明大页设置、强制迁移或复制整份权重。系统不接受该提示时，保留原有的首次写入策略并记录错误码。使用 `--system-pages` 可隔离这一改动。比较不同 CPU 数量时请留意系统负载和短测试波动。
+
+- `PAGES advice` 为请求成功数与请求次数。成功只表示内核接受了提示。未启用时显示 0/0。
+- `huge_KiB` 是退出前整个进程的匿名大页总量，包括重排区以外的内存。读不到时为 -1。
+- `pins` 为有效绑核匹配的工作槽数与观察到的槽数。每个工作线程在首次完整分片时检查一次。与 `workers` 对照。
+- `LOCAL data / scale / head` 对应加载时量化数据、共享比例表、输出头各自的预期节点页数与抽样页数。每个触碰的区域取 8 页，跳过小于 64 KiB 的区域。0/0 表示没有有效样本。各项不代表运行期读流量。
 
 ## 输入与复现
 

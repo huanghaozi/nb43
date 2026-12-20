@@ -4256,7 +4256,7 @@ template <> int repack<block_q4_0, 4, 4>(struct ggml_tensor * t, const void * da
 template <> int repack<block_q4_0, 8, 4>(struct ggml_tensor * t, const void * data, size_t data_size) {
     if(nbflat::convert(t,data,data_size))return 0;
     if(!strcmp(t->name,"output.weight")&&t->data!=data&&data_size==ggml_nbytes(t))
-        n2::touch(t->data,data_size);
+        n2::touch(t->data,data_size,n2::HEAD);
     return repack_q4_0_to_q4_0_4_bl(t, 8, data, data_size);
 }
 
@@ -4734,6 +4734,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                 (nbflat::contains(src0->data)||ne01==166144)){
                 ggml_barrier(params->threadpool);
                 const int slot=n2::rank(ith,nth);
+                n2::observe_slot(slot,nth);
                 const int first=slot*(ne01/nth),len=ne01/nth;
                 if(nbflat::contains(src0->data)){
                     nbflat::dot(ne00,ne01,first,len,src0->data,(float*)dst->data+first,
@@ -5239,6 +5240,7 @@ static ggml_backend_buffer_t ggml_backend_cpu_repack_buffer_type_alloc_buffer(gg
         return nullptr;
     }
 
+    n2::prepare_mapping(ggml_backend_buffer_get_base(buffer),size);
     buffer->buft              = buft;
     buffer->iface.init_tensor = ggml_backend_cpu_repack_buffer_init_tensor;
     buffer->iface.set_tensor  = ggml_backend_cpu_repack_buffer_set_tensor;

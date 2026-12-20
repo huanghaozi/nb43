@@ -8,10 +8,19 @@
 #include <sched.h>
 #include <unistd.h>
 #include <sys/syscall.h>
+#include <sys/mman.h>
+#include <cerrno>
 #include <atomic>
 namespace n2 {
 inline int cores[16], width, dual, nodes[2];
 inline std::atomic<unsigned long> matrices{}, samples{}, local{}, b1{}, b8{};
+enum Region { WEIGHTS, SCALES, HEAD };
+struct Counts { unsigned long local=0, sampled=0; };
+inline Counts placed[3];
+inline unsigned long advice_ok, advice_calls;
+inline int advice_error;
+inline bool small_pages;
+inline std::atomic<unsigned> pin_seen{}, pin_ok{};
 inline int rank(int ith,int nth){return (ith+nth-1)%nth;}
 inline bool configure(int n){
     if(n!=2&&n!=4&&n!=8&&n!=16)return false;
@@ -24,8 +33,36 @@ inline bool configure(int n){
     if(width!=n)return false;
     const char *value=getenv("NB_NODES");
     dual=value&&sscanf(value,"%d,%d",&nodes[0],&nodes[1])==2&&nodes[0]!=nodes[1];
+    small_pages=dual&&getenv("NB_BASE_PAGES");
     fprintf(stderr,"PLAN workers=%d split=%d first=%d mid=%d\n",width,dual,cores[0],cores[width/2]);
     return true;
+}
+// A hint on the interior of a newly allocated private CPU repack buffer only.
+// No global THP change, memory migration, prefault or extra copy. Do this
+// before any first touch so neighbouring shards can fault independently.
+inline void prepare_mapping(void *buffer,size_t bytes){
+    if(!small_pages||!buffer||bytes<65536)return;
+    const long page=sysconf(_SC_PAGESIZE);
+    if(page<=0||page>65536||(page&(page-1)))return;
+    const uintptr_t base=(uintptr_t)buffer, mask=(uintptr_t)page-1;
+    if(base>UINTPTR_MAX-bytes)return;
+    const uintptr_t lo=(base+mask)&~mask, hi=(base+bytes)&~mask;
+    if(hi<=lo)return;
+    ++advice_calls;
+    if(!madvise((void*)lo,hi-lo,MADV_NOHUGEPAGE))++advice_ok;
+    else advice_error=errno;
+}
+// Check each worker's effective mask once in a full-width row-split operation.
+// A matching bit means pinning agrees with which half this worker reads.
+inline void observe_slot(int slot,int nth){
+    static thread_local bool done=false;
+    if(done||nth!=width)return;
+    done=true;
+    cpu_set_t cp;
+    const unsigned bit=1u<<slot;
+    if(!sched_getaffinity(0,sizeof(cp),&cp)&&CPU_COUNT(&cp)==1&&CPU_ISSET(cores[slot],&cp))
+        pin_ok.fetch_or(bit,std::memory_order_relaxed);
+    pin_seen.fetch_or(bit,std::memory_order_relaxed);
 }
 inline void bind(int cpu){
     cpu_set_t m;
@@ -35,7 +72,7 @@ inline void bind(int cpu){
 }
 // Only for private, uninitialized destination bytes immediately overwritten by repack.
 // A pre-existing resident page may not follow first touch. Never force migration.
-inline void touch(void *buffer,size_t bytes){
+inline void touch(void *buffer,size_t bytes,Region kind){
     if(!dual||bytes<65536||!buffer)return;
     cpu_set_t saved;
     if(sched_getaffinity(0,sizeof(saved),&saved))std::abort();
@@ -54,7 +91,8 @@ inline void touch(void *buffer,size_t bytes){
     for(int i=0;i<8;i++)ptr[i]=(void*)((base+bytes*(2*i+1)/16)&~(page-1));
     if(bytes>=page*16&&!syscall(SYS_move_pages,0,8,ptr,nullptr,status,0)){
         for(int i=0;i<8;i++)if(status[i]>=0){
-            samples++; if(status[i]==nodes[i/4])local++;
+            samples++; placed[kind].sampled++;
+            if(status[i]==nodes[i/4]){local++;placed[kind].local++;}
         }
     }
 #endif
@@ -62,5 +100,18 @@ inline void touch(void *buffer,size_t bytes){
 inline void summary(){
     fprintf(stderr,"NUMA touched=%lu local=%lu sampled=%lu direct_b1=%lu flat_b8=%lu\n",
         matrices.load(),local.load(),samples.load(),b1.load(),b8.load());
+    long huge=-1;
+    if(FILE *f=fopen("/proc/self/smaps_rollup","r")){
+        char line[256];
+        while(fgets(line,sizeof(line),f))
+            if(sscanf(line,"AnonHugePages: %ld",&huge)==1)break;
+        fclose(f);
+    }
+    fprintf(stderr,"PAGES mode=%s advice=%lu/%lu errno=%d huge_KiB=%ld pins=%d/%d workers=%d\n",
+            small_pages?"base":"system",advice_ok,advice_calls,advice_error,huge,
+            __builtin_popcount(pin_ok.load()),__builtin_popcount(pin_seen.load()),width);
+    if(dual)fprintf(stderr,"LOCAL data=%lu/%lu scale=%lu/%lu head=%lu/%lu\n",
+            placed[WEIGHTS].local,placed[WEIGHTS].sampled,placed[SCALES].local,
+            placed[SCALES].sampled,placed[HEAD].local,placed[HEAD].sampled);
 }
 }

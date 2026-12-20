@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.0"
+VERSION = "v0.1.1"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
 BIN = "nb43-" + VERSION
@@ -162,7 +162,7 @@ MANIFEST = {
   }
 }
 FILES, PARTS = MANIFEST["files"], MANIFEST["parts"]
-FILES[BIN] = dict(bytes=9008848, sha256="a677cc262acd35bf38a728ff3a3ab380218d194986060baae60d341290867280", parts=["nb43"])
+FILES[BIN] = dict(bytes=9010592, sha256="310bd7a4f6c64707186fb94b9527cd311efad36cf12849a63ce99aa97641761f", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -527,7 +527,7 @@ def monitor(command, env, mask, timeout, paths, before):
     answer = out.decode("utf-8","replace").strip()
     print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
-            "COMPACT8 ", "DENSE8 ")
+            "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ")
     metrics = [re.sub(r"path=.*? n=", "n=", x) for x in lines if x.startswith(keep)]
     print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
@@ -543,13 +543,38 @@ def guard(paths, n):
     return s
 
 
+PLAIN_MODES = {"p": (4, False), "a": (4, True), "p8": (8, False),
+               "a8": (8, True), "p16": (16, False)}
+
+
+def configuration(args):
+    if args.mode in PLAIN_MODES:
+        n, single = PLAIN_MODES[args.mode]
+        require(not args.single, "use a or a8 for a single node")
+        plain = True
+    else:
+        n = {"s": 2, "d": 4, "8": 8, "16": 16}[args.mode]
+        single, plain = args.single, args.plain or args.mode == "s"
+    require(not (plain and args.fast), "--fast requires a draft")
+    return n, single, plain
+
+
+def placement_env(dual, system_pages):
+    if not dual:
+        return {}
+    opts = {"NB_NODES": "0,1"}
+    if not system_pages:
+        opts["NB_BASE_PAGES"] = "1"
+    return opts
+
+
 def run(args):
     paths = levels()
     state = snapshot(paths)
     print(VERSION, platform.machine(), "CPU", state["cpus"], "free MiB", state["avail_mib"],
           "load1", state["load1"], "guard", stop_reason(state) or "ok", flush=True)
     if args.mode == "info":
-        print("No inference. s = 2 CPUs, main only. i = install all. d = 2+2 CPUs, DFlash2.")
+        print("No inference. s = 2 CPUs. a = 4 local. p = 2+2 plain. d = 2+2 DFlash2.")
         return
     require(os.getuid() != 0, "use a regular account, without sudo")
     arm = platform.machine() in ("arm64", "aarch64")
@@ -567,13 +592,11 @@ def run(args):
         print("Installed and verified. No inference.")
         return
     smoke = args.mode == "s"
-    n = {"s": 2, "d": 4, "8": 8, "16": 16}[args.mode]
-    plain = args.plain or smoke
-    require(not (plain and args.fast), "--fast requires a draft")
+    n, single, plain = configuration(args)
     limit = 8 if smoke else args.n
     ctx = 512 if smoke else args.ctx
     require(1 <= limit <= min(512, ctx-32), "invalid generation length")
-    mask, dual = choose(n, args.single, os.sched_getaffinity(0), *(
+    mask, dual = choose(n, single, os.sched_getaffinity(0), *(
         cpus(read("/sys/devices/system/node/node%d/cpulist" % i)) for i in (0, 1)))
     guard(paths, n)
     text = "你好" if smoke else "简要介绍一下太阳系的行星。"
@@ -597,8 +620,7 @@ def run(args):
         env = dict(LC_ALL="C", NB_K="16", NB_V="16", NB_SLACK="0", NB_RP="1.05",
                    NB_DRP="1.05", NB_TRIM="1", NB_DROP="1", NB_LAZY="1", NB_FLAT="1",
                    NB_N2_B1=args.b1, NB_PROMPT=f.name, NB_PRINT="1")
-        if dual:
-            env["NB_NODES"] = "0,1"
+        env.update(placement_env(dual, args.system_pages))
         t = str(n)
         cmd = [str(HOME/BIN), "-m", str(HOME/MAIN), "-c", str(ctx), "-b", str(ctx),
                "-ub", "128", "-ngl", "0", "-t", t, "-tb", t, "-fa", "on", "--temp", "0",
@@ -624,7 +646,8 @@ def interrupted(sig, frame):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16"])
+    p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16",*PLAIN_MODES])
+    p.add_argument("--system-pages", action="store_true", help="retain the system THP policy on dual-node repack buffers")
     p.add_argument("--hf", action="store_true", help="fetch whole weights from Hugging Face")
     p.add_argument("--single", action="store_true", help="place all workers on node 0")
     p.add_argument("--fast", action="store_true", help="approximate shortlist + draft acceptance, changes answers")

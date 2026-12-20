@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import b
 
@@ -45,6 +46,24 @@ class Test(unittest.TestCase):
             b.choose(16, False, a, a, b1)
         with self.assertRaises(RuntimeError):
             b.choose(16, True, a|b1, a, b1)
+
+    def test_short_modes(self):
+        for name, size, single in [("p",4,False),("a",4,True),("p8",8,False),
+                                    ("a8",8,True),("p16",16,False)]:
+            args = SimpleNamespace(mode=name, plain=False, single=False, fast=False)
+            self.assertEqual(b.configuration(args), (size,single,True))
+            args.fast = True
+            with self.assertRaises(RuntimeError):
+                b.configuration(args)
+        args = SimpleNamespace(mode="d", plain=False, single=False, fast=False)
+        self.assertEqual(b.configuration(args),(4,False,False))
+        args.plain = args.single = True
+        self.assertEqual(b.configuration(args),(4,True,True))
+
+    def test_page_env(self):
+        self.assertEqual(b.placement_env(False, False), {})
+        self.assertEqual(b.placement_env(True, True), {"NB_NODES":"0,1"})
+        self.assertEqual(b.placement_env(True, False), {"NB_NODES":"0,1","NB_BASE_PAGES":"1"})
 
     def test_guards(self):
         state = b.snapshot()
