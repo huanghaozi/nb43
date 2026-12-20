@@ -1,0 +1,77 @@
+"""Run with python3 tests/launcher.py. No models, traffic or ARM needed."""
+import hashlib
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import b
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class Test(unittest.TestCase):
+    def test_resume(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            fake = root/"wget"
+            fake.write_text('#!/bin/sh\nprintf xyz\n')
+            fake.chmod(0o700)
+            files = {"target":dict(bytes=6, sha256=digest(b"abcxyz"), parts=["a", "b"])}
+            parts = {"a":[3,digest(b"abc")], "b":[3,digest(b"xyz")]}
+            (root/"target.part").write_bytes(b"abcde")
+            with patch.object(b, "HOME", root), patch.object(b, "FILES", files), \
+                    patch.object(b, "PARTS", parts), patch.dict(os.environ, PATH=d):
+                b.install("target")
+                self.assertEqual((root/"target").read_bytes(), b"abcxyz")
+                (root/"target").write_bytes(b"xxxxxx")
+                with self.assertRaisesRegex(RuntimeError,"SHA256"):
+                    b.install("target")
+                self.assertEqual((root/"target").read_bytes(), b"xxxxxx")
+
+    def test_placement(self):
+        a,b1 = set(range(16)),set(range(16,32))
+        for n in [2,4,8,16]:
+            mask,dual = b.choose(n,False,a|b1,a,b1)
+            self.assertEqual(len(mask), n)
+            self.assertNotIn(0,mask)
+            self.assertEqual(dual,n>2)
+            self.assertEqual(len(set(mask)&b1),n//2 if dual else 0)
+        with self.assertRaises(RuntimeError):
+            b.choose(16, False, a, a, b1)
+        with self.assertRaises(RuntimeError):
+            b.choose(16, True, a|b1, a, b1)
+
+    def test_guards(self):
+        state = b.snapshot()
+        state.update(unresolved=False, host_mib=18000, avail_mib=18000, cpu_quota=None,
+                     memory_psi=0, cpu_psi=0, load1=0, oom=0)
+        self.assertFalse(b.stop_reason(state))
+        for kw in [dict(oom=1),dict(avail_mib=4000),dict(unresolved=True),
+                   dict(memory_psi=1.1),dict(cpu_quota=0.5),dict(cpu_psi=21)]:
+            self.assertTrue(b.stop_reason({**state,**kw}, state))
+        with patch.object(b, "snapshot", return_value={**state, "avail_mib":9500}):
+            with self.assertRaises(RuntimeError):
+                b.guard([], 2)
+
+    def test_manifest(self):
+        for spec in b.FILES.values():
+            self.assertEqual(len(spec["sha256"]),64)
+            self.assertEqual(sum(b.PARTS[k][0] for k in spec["parts"]),spec["bytes"])
+
+    def test_no_thinking(self):
+        self.assertEqual(b.render("你好"), "<|im_start|>user\n你好<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
+
+    def test_private_and_timeout(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(b,"HOME",Path(d)):
+            b.private_dir(Path(d))
+            with self.assertRaisesRegex(RuntimeError, "wall timeout"):
+                b.monitor(["/bin/sleep","3"], {}, [min(os.sched_getaffinity(0))], 0, [], {})
+
+
+if __name__=="__main__":
+    unittest.main()
