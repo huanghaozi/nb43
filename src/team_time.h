@@ -50,7 +50,7 @@ static void detail(const char *label,nb_worker *workers,int count){
         local,wait[NB_OTHER]+wait[NB_HEAD],active[0][NB_UP]+active[0][NB_DOWN],active[1][NB_UP]+active[1][NB_DOWN]);
     // A full fused group has a last internal barrier before DOWN or O.
     // Include local group waits only in SYNC, not in the QKV work estimate.
-    if(n2::stream && workers[0].part[NB_UP].calls==44u*count &&
+    if((n2::stream||n2::flow) && workers[0].part[NB_UP].calls==44u*count &&
        workers[0].part[NB_QO].calls==44u*count && !workers[0].part[NB_ATTN].calls &&
        !workers[0].part[NB_DOWN].calls){
         fprintf(stderr,"SPLIT %s ms/t gate_up=%.3f down=%.3f qkv_attn=%.3f o=%.3f wait_down=%.3f wait_ffn_end=%.3f wait_o=%.3f wait_attn_end=%.3f\n",
@@ -67,6 +67,14 @@ static void report(int rounds,int done,Run& r){
     if(rounds>done&&done>=4)++r.measured[variant(done)];
     detail("base",nb_workers,r.measured[0]);
     detail("new",nb_alt,r.measured[1]);
+    if(n2::flow){
+        uint64_t early=0,total=0,late=0;
+        for(const auto& t:nb_alt){early+=t.issued;total+=t.possible;late+=t.paused;}
+        fprintf(stderr,"FLOW ffn=%u qhelp=%u rms=%u fallback=%u prefix_rows_pct=%.2f prefix_work_pct=%.2f tail_wait_ms=%.3f\n",
+          n2::prefix_ffn.load(),n2::helper_q.load(),n2::fast_norm.load(),n2::guard_norm.load(),
+          total?100.*early/total:0.,total?100.*early/total*3072./10752.:0.,
+          r.measured[1]?late*1.e-6/(24*r.measured[1]):0.);
+    }
     if(!n2::crosscheck)return;
     if(done!=32||!r.us[0]||!r.us[1]){
         fprintf(stderr,"MATCH incomplete net=%d\n",done);return;

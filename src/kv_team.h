@@ -49,7 +49,7 @@ static void piece(Tensor *y,int row,int len,bool stream){
     else tfast::dot(3072,len,w,main_in,(float*)y->data+row);
     if(!row)n2::b1++;
 }
-static int kv_team(Params *p,Tensor **v,int left,bool stream){
+static int kv_team(Params *p,Tensor **v,int left,bool stream,bool flow){
     const int slot=n2::rank(p->ith,p->nth),team=p->nth/8,group=slot/team;
     const int first=team*group,len=6144/p->nth;
     // The mask, IDs and input are immutable. Members 0/1 own the entire
@@ -70,12 +70,21 @@ static int kv_team(Params *p,Tensor **v,int left,bool stream){
     // On 24 workers, the middle Q fragment includes both neighbours'
     // boundary rows. Publish it before the two outer RoPE slices use it.
     // Each of those outer slices still owns exactly two complete heads.
+    if(flow&&slot==first+2){
+        // Help both K/V producers before processing our own two heads.
+        // No peer consumes these boundary rows until the release below.
+        piece(v[0],first*256+216,80,false);
+        if(!first)n2::helper_q++;
+    }
     if(stream){
         const auto q=shard::query(slot);
         piece(v[0],q.start,q.len,true);
     }
     ready[slot].seq.store(epoch,std::memory_order_release);
-    if(!stream){
+    if(flow){
+        auto r=prefix::query(slot);
+        piece(v[0],r.first,r.n,false);
+    }else if(!stream){
         piece(v[0],slot*len,len,false);
         ggml_compute_forward_rope(&own,v[2]);
     }
@@ -83,15 +92,18 @@ static int kv_team(Params *p,Tensor **v,int left,bool stream){
     const uint64_t before=(mode==NB_TEAM_TRACE||mode==NB_DUAL_TRACE)?nb_now():0;
     // Each outer worker needs only the middle fragment and its peer's KV
     // publication. No producer reaches a later epoch before the O barrier.
-    for(int peer=first;peer<first+(stream?3:2);peer++)
+    for(int peer=first;peer<first+((stream||flow)?3:2);peer++)
         while(ready[peer].seq.load(std::memory_order_acquire)!=epoch)asm volatile("yield");
     if(before)(mode==NB_DUAL_TRACE?nb_alt:nb_workers)[p->ith].kv_wait+=nb_now()-before;
-    if(stream)ggml_compute_forward_rope(&own,v[2]);
+    if(stream||flow)ggml_compute_forward_rope(&own,v[2]);
     nb_team_heads(&own,v[18]);
     if(stream){
         const int start=own.ith*len;
         tstream::pack((const float*)v[19]->data+start,down_in,start,len);
         hint_ffn(p,v[20],true);
+    }else if(flow){
+        tstream::pack((const float*)v[19]->data+slot*len,down_in,slot*len,len);
+        hint_ffn(p,v[20]);
     }else pack(v[19],down,{slot*len,len},down_in);
     ggml_barrier(p->threadpool);
     const bool residual=left>21&&add_ok(v[20],v[21]);

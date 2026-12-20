@@ -5,6 +5,9 @@
 #include "ops.h"
 #include "t32_fast.h"
 #include "dual_barrier.h"
+#include "prefix.h"
+#include "norm32.h"
+extern "C" int nb_prefix_enabled(void){return n2::flow;}
 #include "shard_jobs.h"
 #include "t32_stream.h"
 extern "C" int nb_stream_enabled(void){return n2::stream;}
@@ -20,6 +23,23 @@ static bool vec(Tensor *x,int n){
     return x && x->data && x->type==GGML_TYPE_F32 && x->ne[0]==n &&
            ggml_nrows(x)==x->ne[1] && (x->ne[1]==1||(n2::reuse&&x->ne[1]==2)) &&
            ggml_is_contiguous(x);
+}
+static bool apart(Tensor *a,Tensor *b);
+extern "C" int nb_norm(const Params *p,Tensor *rms,Tensor *mul){
+    if(!n2::flow||p->nth!=24)return 0;
+    const int mode=nb_stage_now();
+    if(mode!=NB_DUAL&&mode!=NB_DUAL_TRACE)return 0;
+    auto *x=rms->src[0],*w=mul->src[0]==rms?mul->src[1]:mul->src[0];
+    if(!vec(x,3072)||!vec(w,3072)||!vec(mul,3072)||x->ne[1]!=1||
+       (!apart(mul,x)&&mul->data!=x->data)||!apart(mul,w))return 0;
+    if(!p->ith){
+        float eps;
+        memcpy(&eps,rms->op_params,sizeof(eps));
+        const bool slow=norm32::run((float*)mul->data,(const float*)x->data,(const float*)w->data,eps);
+        n2::fast_norm++;
+        if(slow)n2::guard_norm++;
+    }
+    return 1;
 }
 static bool matrix(Tensor *y,Tensor *x,int n,int m){
     if(!active(y,GGML_OP_MUL_MAT)||y->src[1]!=x||!vec(y,m)||y->ne[1]!=x->ne[1])return false;
@@ -87,6 +107,8 @@ static inline void hint_ffn(Params *p,Tensor *y,bool tail=false){
     if(!n2::team)return;
     const int slot=n2::rank(p->ith,p->nth);
     auto r=n2::rows(slot,p->nth,y->ne[0]);
+    if(n2::flow&&y->ne[0]==10752&&slot<12&&
+       (nb_stage_now()==NB_DUAL||nb_stage_now()==NB_DUAL_TRACE))r.start=prefix::gate(slot,n2::cut(10752),true).first;
     if(tail)r.start-=3*(y->ne[0]==10752?32:8)*(slot%12);
     const auto *w=(const char*)y->src[0]->data+t32::bytes(y->src[0]->ne[0],r.start);
     for(int j=0;j<2048;j+=64)__builtin_prefetch(w+j,0,2);
@@ -98,7 +120,7 @@ extern "C" int nb_early_pack(Params *p,Tensor *x,Tensor *next){
     if(!n2::dual_opt||p->nth!=24||!vec(x,3072)||x->ne[1]!=1||
        (next->ne[0]!=10752&&next->ne[0]!=6144)||!matrix(next,x,3072,next->ne[0]))return 0;
     if(p->ith==0){
-        if(n2::stream)tstream::pack((const float*)x->data,main_in,0,3072);
+        if(n2::stream||n2::flow)tstream::pack((const float*)x->data,main_in,0,3072);
         else{
             alignas(128) unsigned char tmp[96*34];
             ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float((const float*)x->data,tmp,3072);
@@ -156,6 +178,7 @@ static void stream_out(shard::Jobs& jobs,Params *p,Tensor *y,Tensor *residual){
     });
     if(!slot){n2::b1++;if(residual)n2::residual++;}
 }
+#include "ffn_prefix.h"
 static int ffn(Params *p,Tensor **v,int left,int flags){
     if(left<4)return 0;
     Tensor *a=v[0],*b=v[1],*s=v[2],*d=v[3],*x=a->src[1];
@@ -175,6 +198,11 @@ static int ffn(Params *p,Tensor **v,int left,int flags){
         // post-run check. No extra work on the weights in the timed path.
         if(!n2::gate_count)memcpy(n2::gate_q,p->wdata,sizeof(n2::gate_q));
         n2::gate[n2::gate_count++]=a->src[0]->data;
+    }
+    if((flags&10)==10){
+        prefix_ffn(p,a,b,d,residual?v[4]:nullptr);
+        if(!p->ith){n2::prep1++;n2::full_ffn++;}
+        return residual?4:3;
     }
     if((flags&6)==6)stream_gate(p,a,b,d);
     else if(flags&2)local_gate(p,a,b,d);
@@ -217,7 +245,7 @@ static int attention(Params *p,Tensor **v,int left,int flags){
     // The short fallback leaves both cache updates in the upstream graph.
     for(auto t:{q,val,k})if(!apart(t,x)||!apart(t,v[2]->src[1]))return 0;
     if(!(flags&1))prepare(p,x);
-    if(n2::team&&team_ok(v,left))return kv_team(p,v,left,flags&4);
+    if(n2::team&&team_ok(v,left))return kv_team(p,v,left,flags&4,flags&8);
     project(p,q,p->wdata);
     project(p,val,p->wdata);
     project(p,k,p->wdata);

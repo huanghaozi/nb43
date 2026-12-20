@@ -78,6 +78,16 @@ int main(int argc,char **argv){
                     if(n==10752)tstream::dot<10752>(8,src,in,control.data()+r);
                 }
                 assert(!memcmp(control.data(),actual.data(),4*m));
+                if(n==10752){
+                    // Compare an interrupted 96+240 panel accumulation to
+                    // the bitwise scalar-checked uninterrupted one.
+                    for(int r=0;r<m;r+=8){
+                        auto src=p.data()+r/8*blocks;
+                        tfast::tile<false>(0,96,src,in,control.data()+r);
+                        tfast::tile<true>(96,blocks,src+96,in,control.data()+r);
+                    }
+                    assert(!memcmp(control.data(),actual.data(),4*m));
+                }
                 nb43_lane_neon(n,m,w.data(),d.data(),x,e.data()+i*bs);
                 for(int r=0;r<m;r++){
                     float y=0;

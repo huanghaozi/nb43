@@ -42,12 +42,14 @@ static inline void open_tile(const t32::Panel *src,Open *dst,int count){
         }
     }
 }
-template<class P> __attribute__((noinline))
-static void dot(int n,int rows,const P *src,const Input& in,float *out){
-    for(int r=0;r<rows;r+=8){
+// Resume each row in exactly the same k order as an uninterrupted dot.
+// The FP32 prefix is never rounded to a lower precision or re-associated.
+template<bool Resume,class P>
+static inline __attribute__((always_inline)) void tile(int first,int last,
+              const P *src,const Input& in,float *out){
         float32x4_t acc[2]={};
-        #pragma clang loop unroll(disable)
-        for(int k=0;k<n/32;++k,++src){
+        if constexpr(Resume){acc[0]=vld1q_f32(out);acc[1]=vld1q_f32(out+4);}
+        for(int k=first;k<last;++k,++src){
             auto lx=vld1q_s8(in.x[k]),hx=vld1q_s8(in.x[k]+16);
             const float dx=in.d[k];
             auto s=vreinterpretq_f16_u16(vld1q_u16(src->scale));
@@ -75,7 +77,10 @@ static void dot(int n,int rows,const P *src,const Input& in,float *out){
                 acc[g]=vfmaq_f32(acc[g],vcvtq_f32_s32(vaddq_s32(l,h)),vmulq_n_f32(scale[g],dx));
             }
         }
-        vst1q_f32(out+r,acc[0]);vst1q_f32(out+r+4,acc[1]);
-    }
+        vst1q_f32(out,acc[0]);vst1q_f32(out+4,acc[1]);
+}
+template<class P> __attribute__((noinline))
+static void dot(int n,int rows,const P *src,const Input& in,float *out){
+    for(int r=0;r<rows;r+=8,src+=n/32)tile<false>(0,n/32,src,in,out+r);
 }
 }
