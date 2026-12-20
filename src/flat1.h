@@ -11,6 +11,8 @@ extern "C" {
 typedef void (*nb43_gemv)(int,int,const void *,const void *,const void *,float *);
 void nb43_neon(int width,int rows,const void *weights,const void *scales,const void *q,float *out);
 void nb43_s128(int width,int rows,const void *weights,const void *scales,const void *q,float *out);
+void nb43_lane_neon(int,int,const void*,const void*,const void*,float*);
+void nb43_lane_s128(int,int,const void*,const void*,const void*,float*);
 unsigned nb43_vl(void);
 #ifdef __cplusplus
 }

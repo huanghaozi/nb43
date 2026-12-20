@@ -25,7 +25,9 @@ inline std::atomic<unsigned> pin_seen{}, pin_ok{};
 // workers. Its main thread survives and must not consume our one-shot check.
 inline std::atomic<bool> pool_ready{false};
 inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
-inline bool parallel_prep,paired_head;
+inline bool parallel_prep,paired_head,lane_weights,lane_trial;
+inline std::atomic<bool> lane_neon{};
+inline std::atomic<unsigned> lane_fallback{};
 inline int rank(int ith,int nth){return (ith+nth-1)%nth;}
 inline bool configure(int n){
     if(n!=2&&n!=4&&n!=8&&n!=16)return false;
@@ -41,6 +43,9 @@ inline bool configure(int n){
     small_pages=dual&&getenv("NB_BASE_PAGES");
     parallel_prep=!getenv("NB_REF_PREP");
     paired_head=!getenv("NB_REF_HEAD");
+    lane_weights=getenv("NB_LANE")!=nullptr;
+    lane_trial=lane_weights&&!strcmp(getenv("NB_LANE"),"trial");
+    if(lane_weights&&(!getenv("NB_PLAIN")||!getenv("NB_FLAT")))return false;
     fprintf(stderr,"PLAN workers=%d split=%d first=%d mid=%d\n",width,dual,cores[0],cores[width/2]);
     return true;
 }

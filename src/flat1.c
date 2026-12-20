@@ -9,6 +9,10 @@ typedef svint8_t V __attribute__((arm_sve_vector_bits(128)));
 typedef svint32_t I __attribute__((arm_sve_vector_bits(128)));
 typedef svfloat32_t F __attribute__((arm_sve_vector_bits(128)));
 #define FN nb43_s128
+#define LANE_FN nb43_lane_s128
+#define LANE(a,w,x,j) svdot_lane_s32((a),(w),(x),(j))
+#define PLUS(a,b) svadd_s32_x(P,(a),(b))
+#define MAC(y,z,sc,d) svmla_f32_x(P,(y),svcvt_f32_s32_x(P,(z)),svmul_n_f32_x(P,(sc),(d)))
 #define P svptrue_b32()
 #define LD(x) svld1_s8(svptrue_b8(),(x))
 #define LOW(v) svlsl_n_s8_x(svptrue_b8(),(v),4)
@@ -38,6 +42,10 @@ typedef int8x16_t V;
 typedef int32x4_t I;
 typedef float32x4_t F;
 #define FN nb43_neon
+#define LANE_FN nb43_lane_neon
+#define LANE(a,w,x,j) vdotq_laneq_s32((a),(w),(x),(j))
+#define PLUS(a,b) vaddq_s32((a),(b))
+#define MAC(y,z,sc,d) vfmaq_f32((y),vcvtq_f32_s32(z),vmulq_n_f32((sc),(d)))
 #define LD(x) vld1q_s8(x)
 #define LOW(v) vshlq_n_s8((v),4)
 #define HIGH(v) vandq_s8((v),vdupq_n_s8(-16))
@@ -88,6 +96,51 @@ void FN(int n,int rows,const void *weights,const void *scales,const void *q,floa
                 }
                 left=accumulate(left,sums[0],sums[1],s0,dx);
                 right=accumulate(right,sums[2],sums[3],s1,dx);
+            }
+        }
+        STORE(out+row,left);
+        STORE(out+row+4,right);
+    }
+}
+
+// In the four-byte layout, each 32-bit accumulator lane is already one
+// output row. Use the indexed form of SDOT with two 16-byte Q8 loads.
+// Split the dot dependency chains; finish each integer sum before scaling.
+void LANE_FN(int n,int rows,const void *weights,const void *scales,const void *q,float *out){
+    const int8_t *w=weights;
+    const uint8_t *d=scales;
+    for(int row=0;row<rows;row+=8){
+        F left={0},right={0};
+        const int8_t *x=q;
+        for(int k=0;k<n;k+=256,w+=1024,d+=16){
+            F s0,s1;
+#ifdef NB_S128
+            svfloat16_t sc=svreinterpret_f16_u8(svld1_u8(svptrue_b8(),d));
+            s0=svcvt_f32_f16_x(P,svzip1_f16(sc,sc));
+            s1=svcvt_f32_f16_x(P,svzip2_f16(sc,sc));
+#else
+            float16x8_t sc=vreinterpretq_f16_u8(vld1q_u8(d));
+            s0=vcvt_f32_f16(vget_low_f16(sc));
+            s1=vcvt_f32_f16(vget_high_f16(sc));
+#endif
+            for(int i=0;i<8;i++,x+=34){
+                __fp16 h;
+                memcpy(&h,x,2);
+                float dx=(float)h*(1.f/16);
+                V a=LD(x+2),b=LD(x+18);
+                I z[2][2]={0};
+                // Lane operands are immediates, even in non-optimized builds.
+#define STEP(j) do { \
+                for(int g=0;g<2;g++){ \
+                    V u=LD(w+128*i+64*((j)/2)+32*g+16*((j)%2)); \
+                    z[g][(j)%2]=LANE(z[g][(j)%2],LOW(u),a,j); \
+                    z[g][(j)%2]=LANE(z[g][(j)%2],HIGH(u),b,j); \
+                } \
+            } while(0)
+                STEP(0); STEP(1); STEP(2); STEP(3);
+#undef STEP
+                left=MAC(left,PLUS(z[0][0],z[0][1]),s0,dx);
+                right=MAC(right,PLUS(z[1][0],z[1][1]),s1,dx);
             }
         }
         STORE(out+row,left);

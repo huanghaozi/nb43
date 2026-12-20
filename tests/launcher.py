@@ -16,6 +16,26 @@ def digest(data):
 
 
 class Test(unittest.TestCase):
+    def test_lane(self):
+        args = SimpleNamespace(mode="k", plain=False, single=False, fast=False,
+                               lane=False, b1="auto", n=32)
+        self.assertEqual(b.configuration(args), (16, False, True))
+        self.assertEqual(b.lane_mode(args, True, {"sve2"}), "trial")
+        with self.assertRaises(RuntimeError):
+            b.lane_mode(args, True, set())
+        args.n = 128
+        with self.assertRaises(RuntimeError):
+            b.lane_mode(args, True, {"sve2"})
+        args.mode = "p16"
+        self.assertIsNone(b.lane_mode(args, True, {"sve2"}))
+        args.lane = True
+        self.assertEqual(b.lane_mode(args, True, {"sve2"}), "fixed")
+        with self.assertRaises(RuntimeError):
+            b.lane_mode(args, False, {"sve2"})
+        args.b1 = "legacy"
+        with self.assertRaises(RuntimeError):
+            b.lane_mode(args, True, {"sve2"})
+
     def test_fast_shortcut(self):
         args = SimpleNamespace(mode="f", plain=False, single=False, fast=False)
         b.expand_shortcut(args)

@@ -26,7 +26,7 @@ static bool convert(ggml_tensor *t,const void *data,size_t sz){
     if(sz!=count(n,m)*1152)return false;
     n2::touch(t->data,count(n,m)*sizeof(Payload),n2::WEIGHTS);
     n2::touch((uint8_t*)t->data+count(n,m)*sizeof(Payload),count(n,m)*sizeof(Scales),n2::SCALES);
-    if(!pack(n,m,data,t->data,sz))return false;
+    if(!pack(n,m,data,t->data,sz,n2::lane_weights))return false;
     unsigned long page=sysconf(_SC_PAGESIZE);
     if(page>=4096&&page<=65536&&!(page&(page-1))){
         uintptr_t l=(a+physical(n,m)+page-1)&~(page-1),r=(a+sz)&~(page-1);
@@ -100,6 +100,17 @@ static void dot(int n,int m,int first,int len,const void *base,float *out,int bs
     int begin=(first/8)*(n/256);
     w+=begin;d+=begin;
     if(nr==1){
+        if(n2::lane_weights){
+            auto fn=nb43_current();
+            if(n2::lane_neon.load(std::memory_order_relaxed)||fn==nb43_neon){
+                if(n2::lane_trial&&!n2::lane_neon.load(std::memory_order_relaxed))
+                    n2::lane_fallback.fetch_add(1,std::memory_order_relaxed);
+                nb43_lane_neon(n,len,w,d,q,out);
+            }else if(fn==nb43_s128)nb43_lane_s128(n,len,w,d,q,out);
+            else std::abort();
+            if(first==0)n2::b1++;
+            return;
+        }
         if(auto kernel=nb43_current()){
             kernel(n,len,w,d,q,out);
             if(first==0)n2::b1++;
@@ -113,7 +124,8 @@ static void dot(int n,int m,int first,int len,const void *base,float *out,int bs
             auto offset=c/8*(n/256);
             for(int k=0;k<n/256;k++){
                 auto z=offset+k;
-                block(A[k],w[z],d[z],out+c,bs,k==0);
+                if(n2::lane_weights)block<true>(A[k],w[z],d[z],out+c,bs,k==0);
+                else block(A[k],w[z],d[z],out+c,bs,k==0);
             }
         }
         if(first==0)uses.fetch_add(1,std::memory_order_relaxed);
@@ -127,7 +139,7 @@ static void dot(int n,int m,int first,int len,const void *base,float *out,int bs
         int nc=std::min(16,len-c);
         for(int j=0;j<nc;j+=8){
             int off=(c+j)/8*(n/256);
-            expand(n,w+off,d+off,scratch+j*(n/32)*18);
+            expand(n,w+off,d+off,scratch+j*(n/32)*18,n2::lane_weights);
         }
         if(test&&c==0){
             alignas(64) float ref[8*16];

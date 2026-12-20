@@ -35,7 +35,7 @@ template<class B,int K> static void halfpack(Panel<K>& tile,const B *b,int pitch
         }
     }
 }
-static inline void block(const Panel<256>& a,const Payload& b,const Scales& sc,float *dst,size_t bs,bool first){
+template<bool lane=false> static inline void block(const Panel<256>& a,const Payload& b,const Scales& sc,float *dst,size_t bs,bool first){
     int32x4_t acc[4][4]={};
     #pragma clang loop unroll_count(1)
     for(int j=0;j<8;j++){
@@ -44,6 +44,15 @@ static inline void block(const Panel<256>& a,const Payload& b,const Scales& sc,f
             int8x16_t raw[4];
             #pragma clang loop unroll(full)
             for(int c=0;c<4;c++) raw[c]=vld1q_s8(b.x[j*2+s]+16*c);
+            if constexpr(lane){
+                // An 8-position prefill must consume the I8MM order even
+                // when subsequent single-position decoding uses indexed SDOT.
+                for(int g=0;g<4;g+=2){
+                    auto l=vreinterpretq_s32_s8(raw[g]),h=vreinterpretq_s32_s8(raw[g+1]);
+                    raw[g]=vreinterpretq_s8_s32(vzip1q_s32(l,h));
+                    raw[g+1]=vreinterpretq_s8_s32(vzip2q_s32(l,h));
+                }
+            }
             #pragma clang loop unroll(full)
             for(int part=0;part<2;part++){
                 int8x16_t aa[4];

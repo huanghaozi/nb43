@@ -14,7 +14,7 @@ inline bool eligible(int n,int m){
 }
 inline size_t count(int n,int m){return size_t(m/8)*(n/256);}
 inline size_t physical(int n,int m){return count(n,m)*(sizeof(Payload)+sizeof(Scales));}
-inline bool pack(int n,int m,const void* source,void* memory,size_t bytes){
+inline bool pack(int n,int m,const void* source,void* memory,size_t bytes,bool lane=false){
     if(!eligible(n,m)||bytes!=count(n,m)*1152||!source||!memory||source==memory)return false;
     const auto src=(const uint8_t*)source;
     auto W=(Payload*)memory;
@@ -32,7 +32,12 @@ inline bool pack(int n,int m,const void* source,void* memory,size_t bytes){
                 for(int a=0;a<2;a++){
                     uint64_t tmp;memcpy(&tmp,q+2+a*8,8);
                     tmp^=0x8888888888888888ULL;
-                    memcpy(&W[t].x[2*j+a][r*8],&tmp,8);
+                    auto dest=W[t].x[2*j+a];
+                    if(lane){
+                        int off=(r/4)*32+(r%4)*4;
+                        memcpy(dest+off,&tmp,4);
+                        memcpy(dest+off+16,(const uint8_t*)&tmp+4,4);
+                    }else memcpy(dest+r*8,&tmp,8);
                 }
             }
         }
@@ -40,12 +45,19 @@ inline bool pack(int n,int m,const void* source,void* memory,size_t bytes){
     return true;
 }
 // Restore standard interleaved Q4_0x4 blocks just for prefill and narrow tails.
-inline void expand(int n,const Payload *W,const Scales *S,uint8_t* dst){
+inline void expand(int n,const Payload *W,const Scales *S,uint8_t* dst,bool lane=false){
     for(int k=0;k<n/256;k++)for(int g=0;g<2;g++)for(int j=0;j<8;j++){
         uint8_t *z=dst+72*(g*(n/32)+k*8+j);
         memcpy(z,S[k].d+4*g,8);
-        memcpy(z+8,W[k].x[2*j]+32*g,32);
-        memcpy(z+40,W[k].x[2*j+1]+32*g,32);
+        for(int a=0;a<2;a++){
+            const int8_t *p=W[k].x[2*j+a]+32*g;
+            auto out=z+8+32*a;
+            if(!lane)memcpy(out,p,32);
+            else for(int r=0;r<4;r++){
+                memcpy(out+8*r,p+4*r,4);
+                memcpy(out+8*r+4,p+4*r+16,4);
+            }
+        }
     }
 }
 }
