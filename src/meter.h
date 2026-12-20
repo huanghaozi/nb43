@@ -17,6 +17,7 @@ int nb_prefix_enabled(void);
 void nb_prefix_time(uint64_t end,uint64_t wait);
 struct ggml_compute_params;
 struct ggml_tensor;
+void nb_relay_capture(struct ggml_tensor *);
 int nb_norm(const struct ggml_compute_params *,struct ggml_tensor *,struct ggml_tensor *);
 int nb_decode_group(struct ggml_compute_params *,struct ggml_tensor **,int,int);
 int nb_early_pack(struct ggml_compute_params *,struct ggml_tensor *,struct ggml_tensor *);

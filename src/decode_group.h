@@ -6,6 +6,24 @@
 #include "t32_fast.h"
 #include "dual_barrier.h"
 #include "prefix.h"
+#include "relay.h"
+// With one row the pinned fused norm has only one writer, worker 0.
+extern "C" void nb_relay_capture(ggml_tensor *v){
+    auto r=relay::run;
+    if(!r||r->step<0||r->step>=32)return;
+    if(v->op==GGML_OP_MUL_MAT){
+        if(v->src[0]->ne[0]==relay::dim&&v->src[0]->ne[1]==relay::vocab&&v->ne[1]==1)
+            r->weight=*v->src[0];
+    }else if(v->type==GGML_TYPE_F32&&ggml_is_contiguous(v)&&ggml_nelements(v)==relay::dim){
+        if(!strncmp(v->name,"loop_norm",9)){
+            memcpy(r->mid[r->step],v->data,sizeof(r->mid[0]));
+            r->mid_count++;
+        }else if(!strncmp(v->name,"result_norm",11)){
+            if(!r->step)memcpy(r->last,v->data,sizeof(r->last));
+            r->end_count++;
+        }
+    }
+}
 #include "norm32.h"
 extern "C" int nb_prefix_enabled(void){return n2::flow;}
 #include "shard_jobs.h"
@@ -207,6 +225,10 @@ static int ffn(Params *p,Tensor **v,int left,int flags){
     if((flags&6)==6)stream_gate(p,a,b,d);
     else if(flags&2)local_gate(p,a,b,d);
     else{
+        if(relay::run&&p->ith==1){
+            relay::run->save(a,main_in);
+            relay::run->save(b,main_in);
+        }
         const auto r=project(p,a,p->wdata);
         project(p,b,p->wdata);
         hint_ffn(p,d);
@@ -219,6 +241,7 @@ static int ffn(Params *p,Tensor **v,int left,int flags){
     ggml_barrier(p->threadpool);
     if(flags&4)stream_out<10752>(down_jobs,p,d,residual?v[4]:nullptr);
     else{
+        if(relay::run&&p->ith==1)relay::run->save(d,down_in);
         const auto out=project(p,d,down);
         if(residual)add(p,v[4],out);
     }

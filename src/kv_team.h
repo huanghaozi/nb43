@@ -57,6 +57,9 @@ static int kv_team(Params *p,Tensor **v,int left,bool stream,bool flow){
     Params own=*p;
     own.ith=stream?shard::owner(slot):slot;
     const unsigned epoch=ready[slot].seq.load(std::memory_order_relaxed)+1;
+    if(relay::run&&!slot){
+        for(int j:{0,5,3})relay::run->save(v[j],main_in);
+    }
     if(slot==first){
         piece(v[5],128*group,128,stream);
         alignas(128) static float key_workspace[8*256];
@@ -106,6 +109,7 @@ static int kv_team(Params *p,Tensor **v,int left,bool stream,bool flow){
         hint_ffn(p,v[20]);
     }else pack(v[19],down,{slot*len,len},down_in);
     ggml_barrier(p->threadpool);
+    if(relay::run&&!slot)relay::run->save(v[20],down_in);
     const bool residual=left>21&&add_ok(v[20],v[21]);
     if(stream)stream_out<6144>(output_jobs,p,v[20],residual?v[21]:nullptr);
     else{

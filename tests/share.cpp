@@ -4,6 +4,7 @@
 #include "nb43_flat.h"
 #include "t32.h"
 #include "t32_fast.h"
+#include "t32_pair.h"
 #include "t32_stream.h"
 #include "two.h"
 #include "lookup.h"
@@ -104,9 +105,18 @@ int main(int argc,char **argv){
                     ++seen;
                 }
             }
+            tfast::Input first,second;
+            tfast::prepare(first,q.data(),0,n);
+            tfast::prepare(second,q.data()+pitch,0,n);
+            vector<float> both(2*bs,-1);
+            tpair::dot(n,m,p.data(),first,second,both.data(),both.data()+bs);
+            assert(!memcmp(both.data(),a.data(),both.size()*sizeof(float)));
+            fill(both.begin(),both.end(),-1);
+            tpair::mm(n,m,p.data(),first,second,both.data(),both.data()+bs);
+            assert(!memcmp(both.data(),a.data(),both.size()*sizeof(float)));
             assert(c==e&&a==b&&a[m]==-1&&c[m]==-1);
         }
     }
     fclose(fp);
-    printf("PASS %d each: T32 stream/fast/open/one/two vs scalar, G256 paired vs single, prefill unpack and lookup\n",seen);
+    printf("PASS %d each: T32 relay-sdot/i8mm/stream/fast/open/one/two vs scalar, G256 paired vs single, prefill unpack and lookup\n",seen);
 }

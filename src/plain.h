@@ -5,6 +5,7 @@
 #include "lookup.h"
 #include "t32_check.h"
 #include "team_time.h"
+#include "relay_probe.h"
 static ggml_threadpool_t attach_pool(llama_context *ctx,llama_context *draft) {
     auto cfg=ggml_threadpool_params_default(n2::width);
     cfg.strict_cpu=true;
@@ -36,6 +37,10 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     }
     auto pool=attach_pool(ctx,nullptr);
     common_batch batch(ctx);
+    if(n2::relay_test){
+        relay::run=new relay::State{};
+        relay::run->layers.resize(relay::count);
+    }
     int64_t start=ggml_time_us();
     for(int i=0;i<(int)ids.size()-1;i++)batch.add(ids[i],i,0,false);
     if(llama_process(ctx,LLAMA_PROCESS_TYPE_DECODE,batch.get()))return 9;
@@ -57,6 +62,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     int done=0;
     nbteam::Run compare;
     while(done<limit&&!eos){
+        if(relay::run)relay::run->begin(done);
         if(n2::lane_trial && done%4==0)n2::lane_neon.store(order[done/4]!=0);
         if(n2::measure)profile.begin(done);
         if(n2::team)nbdiag::mode.store(nbteam::variant(done)?
@@ -78,11 +84,13 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
             float *logits=llama_get_logits_ith(ctx,j);
             if(!logits)return 11;
             if(n2::measure)profile.ready=nb_now();
+            if(relay::run&&!done)memcpy(relay::run->reference,logits,sizeof(relay::run->reference));
             penalty.apply(logits,{});
             id=max_neon(logits,llama_vocab_n_tokens(vocab));
             if(id<0)return 12;
             if(llama_vocab_is_eog(vocab,id)){eos=true;break;}
             if(n2::reuse)history.push_back(id);
+            if(relay::run)relay::run->ids[done]=id;
             penalty.add(id);
             digest=(digest^uint32_t(id))*1099511628211ULL;
             auto s=common_token_to_piece(ctx,id);
@@ -151,8 +159,17 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         }else fprintf(stderr,"LANE incomplete net=%d fallback=%u\n",done,fallback);
     }else if(n2::lane_weights)fprintf(stderr,"LANE fixed\n");
     extern void flat_log();flat_log();metrics("decoded");n2::summary();
+    bool relay_ok=true;
+    if(relay::run){
+        if(done<=4)fprintf(stderr,"CAPTURE skipped short output net=%d\n",done);
+        else relay_ok=n2::grouped==44u*rounds&&relay::probe(pool,(last-warm)/(1000.*(done-4)),rounds);
+        delete relay::run;
+        relay::run=nullptr;
+        if(!relay_ok)fprintf(stderr,"CAPTURE incomplete or failed validation\n");
+    }
     llama_detach_threadpool(ctx);
     ggml_threadpool_free(pool);
+    if(!relay_ok)return 29;
     if(n2::measure&&done==32)nbdiag::scan();
     if(n2::team)nbteam::report(rounds,done,compare);
     if(n2::fast3&&!n2::team&&done==32&&!tcheck::report())return 28;

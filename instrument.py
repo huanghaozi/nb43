@@ -67,6 +67,12 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
             n_fused = nb_decode_group(&params,cgraph->nodes+node_n,cgraph->n_nodes-node_n,flags);
         }
         if (!n_fused) n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+        if (!state->ith && (nb_mode == NB_TUNE || nb_mode == NB_TEAM_TRACE)) {
+            if (n_fused == 1 && node->op == GGML_OP_RMS_NORM)
+                nb_relay_capture(cgraph->nodes[node_n+1]);
+            else if (node->op == GGML_OP_MUL_MAT && node->ne[0] == 166144)
+                nb_relay_capture(node);
+        }
         // The fused one-position RMS+MUL is produced entirely by worker 0.
         // Complete its Q8 input before the existing outer publication barrier.
         if (nb_dual && n_fused == 1 && node->op == GGML_OP_RMS_NORM &&
