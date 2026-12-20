@@ -23,7 +23,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     auto ids=common_tokenize(ctx,text,false,true);
     if(ids.size()<2||ids[0]!=llama_vocab_bos(vocab)||ids[1]==ids[0]||
        ids.size()+limit+8>llama_n_ctx(ctx)||ids.size()>llama_n_batch(ctx))return 4;
-    if(n2::measure && (limit!=32 || n2::lane_trial || nb43_current()!=nb43_neon))return 25;
+    if((n2::measure||n2::tuned) && (limit!=32 || n2::lane_trial || nb43_current()!=nb43_neon))return 25;
     nbdiag::Run profile;
     if(n2::lane_weights&&!nb43_current())return 20;
     if(n2::lane_trial && (limit!=32||nb43_current()!=nb43_s128)){
@@ -41,7 +41,8 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     static constexpr int order[8]={0,1,1,0,1,0,0,1};
     int64_t slices[8]={};
     uint64_t digest=14695981039346656037ULL;
-    int64_t generated=ggml_time_us(),mark=generated;
+    if(n2::tuned)nbdiag::mode.store(NB_TUNE);
+    int64_t generated=ggml_time_us(),mark=generated,first=0,warm=0,last=0;
     auto id=ids.back();
     bool eos=false;
     int done=0;
@@ -62,6 +63,11 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         digest=(digest^uint32_t(id))*1099511628211ULL;
         auto s=common_token_to_piece(ctx,id);
         fwrite(s.data(),1,s.size(),stdout);fflush(stdout);
+        if(n2::tuned){
+            last=ggml_time_us();
+            if(done==0)first=last;
+            if(done==3)warm=last;
+        }
         if(n2::measure)profile.end(done);
         if(n2::lane_trial && done%4==3){
             int64_t now=ggml_time_us();
@@ -72,6 +78,13 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     double sec=(ggml_time_us()-generated)*1.e-6;
     nbdiag::mode.store(NB_OFF);
     if(n2::measure)profile.report(done);
+    if(n2::tuned){
+        if(done>4&&last>warm)
+            fprintf(stderr,"\nRATE first_ms=%.2f next3_ms=%.2f steady_n=%d steady_ms=%.2f steady_tps=%.3f\n",
+                (first-generated)/1000.,(warm-first)/3000.,done-4,(last-warm)/(1000.*(done-4)),(done-4)*1.e6/(last-warm));
+        fprintf(stderr,"FUSE ffn=%u qkv=%u add=%u up_A=%d down_A=%d\n",
+            n2::full_ffn.load(),n2::qkv.load(),n2::residual.load(),n2::cut(10752),n2::cut(3072));
+    }
     fprintf(stderr,"\nPLAIN n=%zu prefill=%.5f all=%.6f net=%d tps=%.4f eos=%d\n",ids.size(),
             (generated-start)*1.e-6,sec,done,done/sec,(int)eos);
     fprintf(stderr,"DIGEST %016llx\n",(unsigned long long)digest);

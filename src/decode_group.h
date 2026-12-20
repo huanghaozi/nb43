@@ -1,0 +1,122 @@
+// Single-sequence G256 decode on one fixed pool. A return of zero leaves
+// every tensor untouched and lets ggml execute the original graph.
+#pragma once
+#include "vec.h"
+#include "ops.h"
+namespace nbgroup {
+using Tensor=ggml_tensor;
+using Params=ggml_compute_params;
+static bool active(Tensor *t,ggml_op op){
+    return t && t->op==op && (t->flags&GGML_TENSOR_FLAG_COMPUTE);
+}
+static bool vec(Tensor *x,int n){
+    return x && x->data && x->type==GGML_TYPE_F32 && x->ne[0]==n &&
+           ggml_nrows(x)==1 && ggml_is_contiguous(x);
+}
+static bool matrix(Tensor *y,Tensor *x,int n,int m){
+    if(!active(y,GGML_OP_MUL_MAT)||y->src[1]!=x||!vec(y,m))return false;
+    auto w=y->src[0];
+    return w && w->data && w->type==GGML_TYPE_Q4_0 && w->ne[0]==n && w->ne[1]==m &&
+           ggml_nrows(w)==m && nbflat::contains(w->data);
+}
+static bool apart(Tensor *a,Tensor *b){
+    auto x=(uintptr_t)a->data,y=(uintptr_t)b->data;
+    return x<y ? y-x>=ggml_nbytes(a) : x-y>=ggml_nbytes(b);
+}
+static bool add_ok(Tensor *y,Tensor *z){
+    return active(z,GGML_OP_ADD)&&z->src[0]==y&&vec(z,3072)&&z->data==y->data&&
+           vec(z->src[1],3072)&&apart(y,z->src[1]);
+}
+static void add(Params *p,Tensor *z,n2::Rows r){
+    auto dst=(float*)z->data+r.start;
+    ggml_vec_add_f32(r.len,dst,dst,(const float*)z->src[1]->data+r.start);
+    if(!p->ith)n2::residual.fetch_add(1,std::memory_order_relaxed);
+}
+static void pack(Tensor *x,void *q,n2::Rows r){
+    auto quant=ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
+    quant((const float*)x->data+r.start,(char*)q+(r.start/32)*34,r.len);
+}
+static void prepare(Params *p,Tensor *x){
+    // Both 3072 and 6144 divide into 16 complete sequences of Q8 blocks.
+    const int len=x->ne[0]/16;
+    pack(x,p->wdata,{p->ith*len,len});
+    if(!p->ith)n2::prep1.fetch_add(1,std::memory_order_relaxed);
+    ggml_barrier(p->threadpool);
+}
+static n2::Rows project(Params *p,Tensor *y,const void *q){
+    const int n=y->src[0]->ne[0],m=y->ne[0];
+    auto r=n2::rows(n2::rank(p->ith,16),16,m);
+    nbflat::dot(n,m,r.start,r.len,y->src[0]->data,(float*)y->data+r.start,m,q,1,(n/32)*34);
+    return r;
+}
+static int ffn(Params *p,Tensor **v,int left){
+    if(left<4)return 0;
+    Tensor *a=v[0],*b=v[1],*s=v[2],*d=v[3],*x=a->src[1];
+    if(!vec(x,3072)||!matrix(a,x,3072,10752)||!matrix(b,x,3072,10752)||
+       !active(s,GGML_OP_GLU)||ggml_get_glu_op(s)!=GGML_GLU_OP_SWIGLU||
+       s->src[0]!=a||s->src[1]!=b||!vec(s,10752)||!matrix(d,s,10752,3072)||
+       !apart(a,b)||!apart(a,s)||!apart(b,s)||!apart(s,d))return 0;
+    const bool residual=left>=5 && add_ok(d,v[4]);
+    // Private to this single graph executor. The gate input remains live
+    // until every worker has finished both reads. Never pack over it.
+    alignas(128) static unsigned char down[10752/32*34];
+    prepare(p,x);
+    const auto r=project(p,a,p->wdata);
+    project(p,b,p->wdata);
+    ggml_vec_swiglu_f32(r.len,(float*)s->data+r.start,(float*)a->data+r.start,(float*)b->data+r.start);
+    pack(s,down,r);
+    ggml_barrier(p->threadpool);
+    const auto out=project(p,d,down);
+    if(residual)add(p,v[4],out);
+    if(!p->ith){
+        n2::prep1.fetch_add(1,std::memory_order_relaxed);
+        n2::full_ffn.fetch_add(1,std::memory_order_relaxed);
+    }
+    return residual?4:3;
+}
+static bool rope(Tensor *x,Tensor *view,Tensor *r){
+    return ggml_op_is_empty(view->op)&&view->src[0]==x&&view->data==x->data&&
+           active(r,GGML_OP_ROPE)&&r->src[0]==view&&r->data==x->data&&
+           r->type==GGML_TYPE_F32&&r->ne[0]==128&&ggml_is_contiguous(r)&&
+           ggml_nbytes(r)==ggml_nbytes(x)&&r->src[1]&&!r->src[2];
+}
+static int attention(Params *p,Tensor **v,int left){
+    if(left<8)return 0;
+    Tensor *q=v[0],*val=v[3],*k=v[5],*x=q->src[1];
+    if(!vec(x,3072)||!matrix(q,x,3072,6144)||!matrix(val,x,3072,1024)||
+       !matrix(k,x,3072,1024)||!ggml_op_is_empty(v[4]->op)||
+       !rope(q,v[1],v[2])||!rope(k,v[6],v[7])||v[2]->src[1]!=v[7]->src[1]||
+       !apart(q,val)||!apart(q,k)||!apart(val,k))return 0;
+    // Only move the independent V and K writes before the in-place Q RoPE.
+    // Cache writes remain in the upstream graph, beyond its outer barrier.
+    for(auto t:{q,val,k})if(!apart(t,x)||!apart(t,v[2]->src[1]))return 0;
+    prepare(p,x);
+    project(p,q,p->wdata);
+    project(p,val,p->wdata);
+    project(p,k,p->wdata);
+    ggml_barrier(p->threadpool);
+    // The pinned RoPE kernel uses per-worker scratch with the same
+    // 128-element head stride in both calls.
+    ggml_compute_forward_rope(p,v[2]);
+    ggml_compute_forward_rope(p,v[7]);
+    if(!p->ith)n2::qkv.fetch_add(1,std::memory_order_relaxed);
+    return 7;
+}
+static int output(Params *p,Tensor **v,int left){
+    auto x=v[0]->src[1];
+    if(left<2||!vec(x,6144)||!matrix(v[0],x,6144,3072)||!add_ok(v[0],v[1]))return 0;
+    prepare(p,x);
+    auto r=project(p,v[0],p->wdata);
+    add(p,v[1],r);
+    return 1;
+}
+}
+extern "C" int nb_decode_group(ggml_compute_params *p,ggml_tensor **v,int left){
+    if(!n2::tuned||p->nth!=16||!p->wdata||p->wsize<192*34||left<2)return 0;
+    switch(v[0]->ne[0]){
+        case 10752:return nbgroup::ffn(p,v,left);
+        case 6144:return nbgroup::attention(p,v,left);
+        case 3072:return nbgroup::output(p,v,left);
+        default:return 0;
+    }
+}

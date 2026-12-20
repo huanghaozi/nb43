@@ -4727,7 +4727,8 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                 }
                 ggml_barrier(params->threadpool);
                 if(check && ne11==8)nbflat::check_columns(wdata,n,ith,nth);
-                const int slot=n2::rank(ith,nth),len=ne01/nth,first=slot*len;
+                const int slot=n2::rank(ith,nth);
+                const auto [first,len]=n2::rows(slot,nth,ne01);
                 n2::observe_slot(slot,nth);
                 nbflat::dot(n,ne01,first,len,src0->data,(float*)dst->data+first,
                             nb1/nb0,wdata,ne11,nbw1);
@@ -4769,7 +4770,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                 ggml_barrier(params->threadpool);
                 const int slot=n2::rank(ith,nth);
                 n2::observe_slot(slot,nth);
-                const int first=slot*(ne01/nth),len=ne01/nth;
+                const auto [first,len]=n2::rows(slot,nth,ne01);
                 if(nbflat::contains(src0->data)){
                     nbflat::dot(ne00,ne01,first,len,src0->data,(float*)dst->data+first,
                                 nb1/nb0,wdata,ne11,nbw1);

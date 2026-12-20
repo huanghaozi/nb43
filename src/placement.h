@@ -26,7 +26,24 @@ inline std::atomic<unsigned> pin_seen{}, pin_ok{};
 inline std::atomic<bool> pool_ready{false};
 inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
 inline bool parallel_prep,paired_head,lane_weights,lane_trial,measure;
-inline std::atomic<unsigned> joins{};
+inline bool tuned,skew;
+inline std::atomic<unsigned> joins{},full_ffn{},qkv{},residual{};
+// The same cut governs first touch and computation. Preserve complete 8-row
+// tiles, complete Q8 blocks for SwiGLU, and equal work within each node.
+inline int cut(int m){
+    if(skew){
+        if(m==10752)return 4864;
+        if(m==3072)return 1408;
+        if(m==6144)return 2816;
+    }
+    return m/2;
+}
+struct Rows { int start,len; };
+inline Rows rows(int slot,int nth,int m){
+    if(!skew||nth!=16)return {slot*(m/nth),m/nth};
+    int mid=cut(m),size=slot<8 ? mid/8 : (m-mid)/8;
+    return {(slot<8?0:mid)+(slot%8)*size,size};
+}
 struct FfnSlice {const uint8_t *data; size_t bytes;};
 inline FfnSlice ff[132];
 inline unsigned ff_count;
@@ -49,7 +66,10 @@ inline bool configure(int n){
     paired_head=!getenv("NB_REF_HEAD");
     measure=getenv("NB_METER")!=nullptr;
     lane_weights=getenv("NB_LANE")!=nullptr;
-    if(measure && (!lane_weights||!dual||width!=16||!parallel_prep))return false;
+    tuned=getenv("NB_TUNE")!=nullptr;
+    skew=tuned&&!getenv("NB_EQUAL");
+    if((measure||tuned) && (!lane_weights||!dual||width!=16||!parallel_prep))return false;
+    if(tuned && (measure||strcmp(getenv("NB_LANE"),"fixed")||getenv("NB_FLAT_ASSERT")))return false;
     lane_trial=lane_weights&&!strcmp(getenv("NB_LANE"),"trial");
     if(lane_weights&&(!getenv("NB_PLAIN")||!getenv("NB_FLAT")))return false;
     fprintf(stderr,"PLAN workers=%d split=%d first=%d mid=%d\n",width,dual,cores[0],cores[width/2]);
@@ -90,15 +110,16 @@ inline void bind(int cpu){
 }
 // Only for private, uninitialized destination bytes immediately overwritten by repack.
 // A pre-existing resident page may not follow first touch. Never force migration.
-inline void touch(void *buffer,size_t bytes,Region kind){
+inline void touch(void *buffer,size_t bytes,Region kind,int m=0){
     if(!dual||bytes<65536||!buffer)return;
     cpu_set_t saved;
     if(sched_getaffinity(0,sizeof(saved),&saved))std::abort();
     size_t page=(size_t)sysconf(_SC_PAGESIZE);
     uintptr_t base=(uintptr_t)buffer;
+    const size_t split=m ? (bytes/m)*cut(m) : bytes/2;
     for(int g=0;g<2;g++){
         bind(cores[g*(width/2)]);
-        uintptr_t l=base+bytes*g/2,r=base+bytes*(g+1)/2;
+        uintptr_t l=base+(g?split:0),r=base+(g?bytes:split);
         for(uintptr_t q=(l+page-1)&~(page-1);q<r;q+=page)
             *reinterpret_cast<volatile uint8_t*>(q)=0;
     }
@@ -106,7 +127,10 @@ inline void touch(void *buffer,size_t bytes,Region kind){
     matrices++;
 #if defined(SYS_move_pages)
     void *ptr[8];int status[8]={};
-    for(int i=0;i<8;i++)ptr[i]=(void*)((base+bytes*(2*i+1)/16)&~(page-1));
+    for(int i=0;i<8;i++){
+        size_t off=i<4?0:split, span=i<4?split:bytes-split;
+        ptr[i]=(void*)((base+off+span*(2*(i%4)+1)/8)&~(page-1));
+    }
     if(bytes>=page*16&&!syscall(SYS_move_pages,0,8,ptr,nullptr,status,0)){
         for(int i=0;i<8;i++)if(status[i]>=0){
             samples++; placed[kind].sampled++;

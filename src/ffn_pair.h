@@ -1,5 +1,6 @@
 #pragma once
 #include "meter.h"
+#include "decode_group.h"
 // The second matrix must consume the identical input. The two outputs
 // remain distinct. No dependency may be crossed or activation reordered.
 extern "C" int nb_join_ffn(ggml_compute_params *p,ggml_tensor *a,ggml_tensor *b){

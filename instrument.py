@@ -36,6 +36,10 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
             node_n+1 < cgraph->n_nodes && !cplan->abort_callback) {
             n_fused = nb_join_ffn(&params,node,cgraph->nodes[node_n+1]);
         }
+        if (nb_mode == NB_TUNE && !params.use_ref && node->op == GGML_OP_MUL_MAT &&
+            !cplan->abort_callback) {
+            n_fused = nb_decode_group(&params,cgraph->nodes+node_n,cgraph->n_nodes-node_n);
+        }
         if (!n_fused) n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);""")
 edge = """        if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);

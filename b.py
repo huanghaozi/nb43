@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.4"
+VERSION = "v0.1.5"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
 BIN = "nb43-" + VERSION
@@ -162,7 +162,7 @@ MANIFEST = {
   }
 }
 FILES, PARTS = MANIFEST["files"], MANIFEST["parts"]
-FILES[BIN] = dict(bytes=9025792, sha256="0d2c80bf0432831bf8fbe32d9e4e17f1d745086de5866809ff22b8d4f7c5f380", parts=["nb43"])
+FILES[BIN] = dict(bytes=8966320, sha256="de1770f2d0fac7a1143622e203aed0643a8111b65aa176bbb1c2f777f69e42be", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -528,7 +528,7 @@ def monitor(command, env, mask, timeout, paths, before):
     print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
             "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ", "LANE ", "PAIR ",
-            "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
+            "RATE ", "FUSE ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
     metrics = [re.sub(r"path=.*? n=", "n=", x) for x in lines if x.startswith(keep)]
     print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
@@ -545,7 +545,7 @@ def guard(paths, n):
 
 
 PLAIN_MODES = {"p": (4, False), "a": (4, True), "p8": (8, False),
-               "a8": (8, True), "p16": (16, False), "k": (16, False), "m": (16, False)}
+               "a8": (8, True), "p16": (16, False), "k": (16, False), "m": (16, False), "j": (16, False)}
 
 
 def expand_shortcut(args):
@@ -555,6 +555,7 @@ def expand_shortcut(args):
 
 
 def configuration(args):
+    require(not getattr(args, "equal", False) or args.mode == "j", "--equal applies to j only")
     if args.mode in PLAIN_MODES:
         n, single = PLAIN_MODES[args.mode]
         require(not args.single, "use a or a8 for a single node")
@@ -567,10 +568,10 @@ def configuration(args):
 
 
 def lane_mode(args, plain, features):
-    if args.mode == "m":
+    if args.mode in ("m","j"):
         require(plain and args.b1 in ("auto", "neon") and args.n == 32
                 and not args.ref_prep and not args.ref_head,
-                "m compares 32 plain NEON tokens using the default activation preparation")
+                "m and j require a 32-token limit, plain NEON and default preparation")
         return "fixed"
     if args.mode == "k":
         require(plain and args.b1 == "auto" and args.n == 32 and "sve2" in features,
@@ -618,8 +619,9 @@ def run(args):
     smoke = args.mode == "s"
     n, single, plain = configuration(args)
     lane = lane_mode(args, plain, features)
-    if args.mode == "m":
+    if args.mode in ("m","j"):
         args.b1 = "neon"
+    if args.mode == "m":
         print("PROFILE 4 initial + 8 base + 8 joined + 12 traced, then one FFN read pass", flush=True)
     limit = 8 if smoke else args.n
     ctx = 512 if smoke else args.ctx
@@ -651,6 +653,10 @@ def run(args):
         env.update(placement_env(dual, args.system_pages))
         if args.mode == "m":
             env["NB_METER"] = "1"
+        if args.mode == "j":
+            env["NB_TUNE"] = "1"
+            if args.equal:
+                env["NB_EQUAL"] = "1"
         if lane:
             env["NB_LANE"] = lane
         if args.ref_prep:
@@ -683,7 +689,8 @@ def interrupted(sig, frame):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16","f",*PLAIN_MODES],
-                   help="f is 16 --fast, k compares NEON/SVE2, m profiles 16-thread plain decode")
+                   help="f is 16 --fast, k compares NEON/SVE2, m profiles decode, j runs fused 8+8 decode")
+    p.add_argument("--equal", action="store_true", help="j only, keep 50:50 row and page placement")
     p.add_argument("--system-pages", action="store_true", help="retain the system THP policy on dual-node repack buffers")
     p.add_argument("--hf", action="store_true", help="fetch whole weights from Hugging Face")
     p.add_argument("--single", action="store_true", help="place all workers on node 0")

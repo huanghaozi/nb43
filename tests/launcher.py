@@ -16,6 +16,18 @@ def digest(data):
 
 
 class Test(unittest.TestCase):
+    def test_group(self):
+        args = SimpleNamespace(mode="j", plain=False, single=False, fast=False,
+                               lane=False, b1="auto", n=32, ref_prep=False, ref_head=False, equal=True)
+        self.assertEqual(b.configuration(args), (16, False, True))
+        self.assertEqual(b.lane_mode(args, True, set()), "fixed")
+        for kw in [dict(mode="p16"),dict(single=True),dict(fast=True)]:
+            with self.assertRaises(RuntimeError):
+                b.configuration(SimpleNamespace(**{**vars(args), **kw}))
+        for kw in [dict(n=64),dict(ref_prep=True),dict(b1="legacy")]:
+            with self.assertRaises(RuntimeError):
+                b.lane_mode(SimpleNamespace(**{**vars(args), **kw}), True, set())
+
     def test_profile(self):
         args = SimpleNamespace(mode="m", plain=False, single=False, fast=False,
                                lane=False, b1="auto", n=32, ref_prep=False, ref_head=False)

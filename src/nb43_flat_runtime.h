@@ -24,8 +24,8 @@ static bool convert(ggml_tensor *t,const void *data,size_t sz){
     uintptr_t a=(uintptr_t)t->data,b=(uintptr_t)data;
     if(a+sz>b&&b+sz>a)return false;
     if(sz!=count(n,m)*1152)return false;
-    n2::touch(t->data,count(n,m)*sizeof(Payload),n2::WEIGHTS);
-    n2::touch((uint8_t*)t->data+count(n,m)*sizeof(Payload),count(n,m)*sizeof(Scales),n2::SCALES);
+    n2::touch(t->data,count(n,m)*sizeof(Payload),n2::WEIGHTS,m);
+    n2::touch((uint8_t*)t->data+count(n,m)*sizeof(Payload),count(n,m)*sizeof(Scales),n2::SCALES,m);
     if(!pack(n,m,data,t->data,sz,n2::lane_weights))return false;
     if(n2::measure && (n==10752||m==10752) && n2::ff_count<132){
         n2::ff[n2::ff_count++]={(const uint8_t*)t->data,physical(n,m)};

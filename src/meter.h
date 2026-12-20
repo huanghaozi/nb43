@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <time.h>
 enum nb_part { NB_UP,NB_DOWN,NB_QO,NB_KV,NB_HEAD,NB_ATTN,NB_OTHER,NB_PARTS };
-enum nb_stage { NB_OFF, NB_TRACE, NB_JOIN };
+enum nb_stage { NB_OFF, NB_TRACE, NB_JOIN, NB_TUNE };
 struct nb_times { uint64_t total,outer,inner,calls; };
 struct __attribute__((aligned(128))) nb_worker { struct nb_times part[NB_PARTS]; };
 #ifdef __cplusplus
@@ -13,6 +13,7 @@ extern struct nb_worker nb_workers[16];
 int nb_stage_now(void);
 struct ggml_compute_params;
 struct ggml_tensor;
+int nb_decode_group(struct ggml_compute_params *,struct ggml_tensor **,int);
 int nb_join_ffn(struct ggml_compute_params *,struct ggml_tensor *,struct ggml_tensor *);
 #ifdef __cplusplus
 }
