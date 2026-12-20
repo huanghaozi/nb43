@@ -4,7 +4,7 @@ import os
 import struct
 
 
-def offsets(path):
+def offsets(path, t32=False):
     f = path.open("rb")
     size = os.fstat(f.fileno()).st_size
 
@@ -68,7 +68,7 @@ def offsets(path):
             require(shape == (d, h) and t == 2 and start + pos + 18 * d * h // 32 <= size)
             f.seek(start + pos)
             sample = f.read(144)
-            if len(sample) != 144 or len({sample[j : j + 2] for j in range(0, 144, 18)}) != 1:
+            if len(sample) != 144 or (not t32 and len({sample[j : j + 2] for j in range(0, 144, 18)}) != 1):
                 raise ValueError("Expected G256 shared scales, not conventional Q4_0")
             return start + pos
 
@@ -94,5 +94,5 @@ def offsets(path):
 if __name__ == "__main__":
     import sys
     from pathlib import Path
-    index = offsets(Path(sys.argv[1]))
+    index = offsets(Path(sys.argv[1]), "--t32" in sys.argv[2:])
     print(*(index[key] for key in ["KV", "Q", "O", "UP", "DOWN"]))

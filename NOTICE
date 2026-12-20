@@ -6,3 +6,6 @@ Changes by huanghaozi: local GGUF conversion, calibrated target quantization,
 G256 shared-scale Q4_0 transformer matrices, quantized draft, and optional
 rank-384 output screening data. These are modified files, not official releases.
 License: Apache License 2.0. See LICENSE.
+Optional T32 panels by huanghaozi: calibrated signed 3-bit quantization
+of 154 Nanbeige4.3-3B BF16 matrices, with 32-value binary16 scale groups.
+The t32-v1.bin parts are modified model weights under Apache License 2.0.

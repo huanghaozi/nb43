@@ -2,6 +2,7 @@
 // just as in the speculative path. No candidate pruning or draft model.
 #include "flat1.h"
 #include "diagnose.h"
+#include "lookup.h"
 static ggml_threadpool_t attach_pool(llama_context *ctx,llama_context *draft) {
     auto cfg=ggml_threadpool_params_default(n2::width);
     cfg.strict_cpu=true;
@@ -24,6 +25,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     if(ids.size()<2||ids[0]!=llama_vocab_bos(vocab)||ids[1]==ids[0]||
        ids.size()+limit+8>llama_n_ctx(ctx)||ids.size()>llama_n_batch(ctx))return 4;
     if((n2::measure||n2::tuned) && (limit!=32 || n2::lane_trial || nb43_current()!=nb43_neon))return 25;
+    if(n2::three && (n2::low_count.load()!=154||n2::low_bytes.load()!=1377632256))return 26;
     nbdiag::Run profile;
     if(n2::lane_weights&&!nb43_current())return 20;
     if(n2::lane_trial && (limit!=32||nb43_current()!=nb43_s128)){
@@ -42,43 +44,83 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     int64_t slices[8]={};
     uint64_t digest=14695981039346656037ULL;
     if(n2::tuned)nbdiag::mode.store(NB_TUNE);
+    llama_tokens history;
+    if(n2::reuse){history=ids;history.reserve(ids.size()+limit);}
+    int tries=0,hits=0,rounds=0,pair_out=0;
+    int64_t pair_us=0;
+    auto initial_pairs=n2::both.load();
     int64_t generated=ggml_time_us(),mark=generated,first=0,warm=0,last=0;
     auto id=ids.back();
     bool eos=false;
     int done=0;
-    for(;done<limit;done++){
+    while(done<limit&&!eos){
         if(n2::lane_trial && done%4==0)n2::lane_neon.store(order[done/4]!=0);
         if(n2::measure)profile.begin(done);
+        const int pos=int(ids.size())-1+done;
+        const int64_t tick=n2::reuse?ggml_time_us():0;
+        int guess=-1;
+        if(n2::reuse&&done>=4&&done+1<limit&&tries-hits<4){
+            guess=nbguess::next(history);
+            if(guess>=0&&llama_vocab_is_eog(vocab,guess))guess=-1;
+        }
+        const int before=done;
+        ++rounds;
         batch.clear();
-        batch.add(id,int(ids.size())-1+done,0,true);
+        batch.add(id,pos,0,true);
+        if(guess>=0){batch.add(guess,pos+1,0,true);++tries;}
         if(llama_process(ctx,LLAMA_PROCESS_TYPE_DECODE,batch.get()))return 10;
-        float *logits=llama_get_logits_ith(ctx,0);
-        if(!logits)return 11;
-        if(n2::measure)profile.ready=nb_now();
-        penalty.apply(logits,{});
-        id=max_neon(logits,llama_vocab_n_tokens(vocab));
-        if(id<0)return 12;
-        if(llama_vocab_is_eog(vocab,id)){eos=true;break;}
-        penalty.add(id);
-        digest=(digest^uint32_t(id))*1099511628211ULL;
-        auto s=common_token_to_piece(ctx,id);
-        fwrite(s.data(),1,s.size(),stdout);fflush(stdout);
-        if(n2::tuned){
-            last=ggml_time_us();
-            if(done==0)first=last;
-            if(done==3)warm=last;
+        for(int j=0;j<(guess>=0?2:1);j++){
+            float *logits=llama_get_logits_ith(ctx,j);
+            if(!logits)return 11;
+            if(n2::measure)profile.ready=nb_now();
+            penalty.apply(logits,{});
+            id=max_neon(logits,llama_vocab_n_tokens(vocab));
+            if(id<0)return 12;
+            if(llama_vocab_is_eog(vocab,id)){eos=true;break;}
+            if(n2::reuse)history.push_back(id);
+            penalty.add(id);
+            digest=(digest^uint32_t(id))*1099511628211ULL;
+            auto s=common_token_to_piece(ctx,id);
+            fwrite(s.data(),1,s.size(),stdout);fflush(stdout);
+            if(n2::tuned){
+                last=ggml_time_us();
+                if(done==0)first=last;
+                if(done==3)warm=last;
+            }
+            if(n2::measure)profile.end(done);
+            if(n2::lane_trial && done%4==3){
+                int64_t now=ggml_time_us();
+                slices[done/4]=now-mark;
+                mark=now;
+            }
+            ++done;
+            if(guess>=0&&!j){
+                if(id!=guess){
+                    // pos is consumed. Discard only the unaccepted candidate
+                    // before processing the real next token at pos+1.
+                    if(!llama_memory_seq_rm(llama_get_memory(ctx),0,pos+1,-1))return 27;
+                    break;
+                }
+                ++hits;
+            }
         }
-        if(n2::measure)profile.end(done);
-        if(n2::lane_trial && done%4==3){
-            int64_t now=ggml_time_us();
-            slices[done/4]=now-mark;
-            mark=now;
-        }
+        if(guess>=0){pair_us+=ggml_time_us()-tick;pair_out+=done-before;}
     }
     double sec=(ggml_time_us()-generated)*1.e-6;
     nbdiag::mode.store(NB_OFF);
     if(n2::measure)profile.report(done);
     if(n2::tuned){
+        fprintf(stderr,"\nWEIGHT type=%s layer_MB=%.2f head_MB=287.10\n",
+             n2::three?"T32":"G256",n2::three?n2::low_bytes.load()*2.e-6:3198.07488);
+        if(n2::reuse){
+            const auto shared=n2::both.load()-initial_pairs;
+            // A conservative logical budget counts both vocabulary scans.
+            const double body=n2::three?n2::low_bytes.load()*2.:3198074880.;
+            const double est=done&&shared==308ul*tries?
+                (body*rounds+287096832.*(rounds+tries))/done/1.e6:-1;
+            fprintf(stderr,"REUSE rounds=%d tried=%d hit=%d shared=%lu pair_net=%d pair_ms=%.2f est_MB_t=%.2f\n",
+                rounds,tries,hits,shared,pair_out,tries?pair_us*.001/tries:0.,est);
+        }
         if(done>4&&last>warm)
             fprintf(stderr,"\nRATE first_ms=%.2f next3_ms=%.2f steady_n=%d steady_ms=%.2f steady_tps=%.3f\n",
                 (first-generated)/1000.,(warm-first)/3000.,done-4,(last-warm)/(1000.*(done-4)),(done-4)*1.e6/(last-warm));

@@ -291,6 +291,12 @@ int main(int argc, char ** argv) {
             params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
     params.n_outputs_max = output_limits.total;
     params.n_outputs_max_per_seq = output_limits.per_seq;
+    // The plain speculative configuration normally reserves a single
+    // output. A history lookup may verify two positions in the same graph.
+    if(n2::reuse){
+        if(params.n_outputs_max<2)params.n_outputs_max=2;
+        if(params.n_outputs_max_per_seq<2)params.n_outputs_max_per_seq=2;
+    }
 
     // init llama.cpp
     llama_backend_init();

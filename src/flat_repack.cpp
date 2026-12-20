@@ -4709,7 +4709,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                       NB_COLS==4 && PARAM_TYPE==GGML_TYPE_Q8_0){
             static const bool check=getenv("NB_CHECK_PACK")!=nullptr;
             static const bool assert_flat=getenv("NB_FLAT_ASSERT")!=nullptr;
-            if(n2::parallel_prep && nth>=4 && (ne11==8||ne11==1) &&
+            if(n2::parallel_prep && nth>=4 && ((ne11==8&&!n2::three)||ne11==1) &&
                ne02==1 && ne12==1 && ne00==ne10 && nb10==sizeof(float) &&
                nb11==size_t(ne10)*sizeof(float) && ne01%(8*nth)==0 &&
                ne01/nth>=32 && nbflat::contains(src0->data) && !assert_flat){
@@ -4758,7 +4758,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
             if(rough::run(params,op,wdata))return;
             // Each of the two quantization workers packs only its own 4 rows.
             // The original ggml chunk barrier below publishes both halves.
-            if(ne11/4==2&&ith<2&&nbflat::contains(src0->data)){
+            if(!n2::three&&ne11/4==2&&ith<2&&nbflat::contains(src0->data)){
                 nbflat::prepare(ne00,wdata,ith);
             }
         }

@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.5"
+VERSION = "v0.1.6"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
 BIN = "nb43-" + VERSION
@@ -161,8 +161,78 @@ MANIFEST = {
     ]
   }
 }
+T32 = "t32-v1.bin"
+EXTRA = {
+  "files": {
+    "t32-v1.bin": {
+      "bytes": 1377644640,
+      "parts": [
+        "t32-v1.bin.00",
+        "t32-v1.bin.01",
+        "t32-v1.bin.02",
+        "t32-v1.bin.03",
+        "t32-v1.bin.04",
+        "t32-v1.bin.05",
+        "t32-v1.bin.06",
+        "t32-v1.bin.07",
+        "t32-v1.bin.08",
+        "t32-v1.bin.09",
+        "t32-v1.bin.10"
+      ],
+      "sha256": "e1fb2075a5235d8a15d0342b17178cbb359f39039be1597f6995c0c257f72ee7"
+    }
+  },
+  "parts": {
+    "t32-v1.bin.00": [
+      134217728,
+      "9c5e21edf4c02bc05886ec0ad18351a797331881c0c4ae21e29c407e4ca7c86b"
+    ],
+    "t32-v1.bin.01": [
+      134217728,
+      "652aab58d149a5b86bee38c7bc20d3b9be54f487361ef82a1c30a959db687f73"
+    ],
+    "t32-v1.bin.02": [
+      134217728,
+      "5b17fa95e4b2be390035585acf8d5aa4427802072747b3e8e2f36a704b7697e6"
+    ],
+    "t32-v1.bin.03": [
+      134217728,
+      "14c69eef01d7b6e9b089a0699cba6ac8f1df8a75e445a62f8a6618140fa27d16"
+    ],
+    "t32-v1.bin.04": [
+      134217728,
+      "75e2d170f422c3d85b9992b632fbe2655a9e3f4753ed7673f5bb4eac29d1636c"
+    ],
+    "t32-v1.bin.05": [
+      134217728,
+      "5e80ce7d65f0b33442ade48add510558bf68c5d71d70399ac66d0f5d6a205bcc"
+    ],
+    "t32-v1.bin.06": [
+      134217728,
+      "a532f18808c2b5ce6c0a4788e028acf0d9f0d808ac0cdf99bd7697da87e5a337"
+    ],
+    "t32-v1.bin.07": [
+      134217728,
+      "2c5100bfcf8ff773e24bdf9bf4595b14d8200fe5020f95d4315f47c11c3b91ed"
+    ],
+    "t32-v1.bin.08": [
+      134217728,
+      "a03ec4db99ae3754d3ccec42b7611e2dce0d139d5eb5dd0589cda103ff9a825c"
+    ],
+    "t32-v1.bin.09": [
+      134217728,
+      "80f9de6de7102e0d6f6b695b957724de99805ed32526e199fd7585cd43426bad"
+    ],
+    "t32-v1.bin.10": [
+      35467360,
+      "4b4d34c9edcc0bd73bbc51676648e5729834020d0c9f689490bbd6c9e542a5c6"
+    ]
+  }
+}
 FILES, PARTS = MANIFEST["files"], MANIFEST["parts"]
-FILES[BIN] = dict(bytes=8966320, sha256="de1770f2d0fac7a1143622e203aed0643a8111b65aa176bbb1c2f777f69e42be", parts=["nb43"])
+FILES.update(EXTRA["files"])
+PARTS.update(EXTRA["parts"])
+FILES[BIN] = dict(bytes=9037664, sha256="d85d070a8b74c0950968d98910e811e02418121c293ef991129c2d5fc99666b0", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -429,7 +499,7 @@ def install(key, hf=False, force=False):
         need = max(0, total - (existing.st_size if existing else 0))
         require(shutil.disk_usage(HOME).free >= need + 512*MIB, "free disk space too low")
         with stage.open("r+b" if existing else "x+b", buffering=0) as f:
-            if hf and key != BIN:
+            if hf and key not in (BIN, T32):
                 print("HF", key, total, flush=True)
                 fetch(f, 0, HF + key, total, spec["sha256"])
             else:
@@ -439,7 +509,7 @@ def install(key, hf=False, force=False):
                     f.seek(offset)
                     if sha(f, size) != digest:
                         print("GH", key, i+1, "/", len(spec["parts"]), flush=True)
-                        fetch(f, offset, URL + (VERSION if key == BIN else "weights-v1") + "/" + name,
+                        fetch(f, offset, URL + (VERSION if key in (BIN, T32) else "weights-v1") + "/" + name,
                               size, digest)
                     offset += size
             f.truncate(total)
@@ -528,7 +598,7 @@ def monitor(command, env, mask, timeout, paths, before):
     print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
             "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ", "LANE ", "PAIR ",
-            "RATE ", "FUSE ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
+            "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
     metrics = [re.sub(r"path=.*? n=", "n=", x) for x in lines if x.startswith(keep)]
     print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
@@ -545,7 +615,8 @@ def guard(paths, n):
 
 
 PLAIN_MODES = {"p": (4, False), "a": (4, True), "p8": (8, False),
-               "a8": (8, True), "p16": (16, False), "k": (16, False), "m": (16, False), "j": (16, False)}
+               "a8": (8, True), "p16": (16, False), "k": (16, False), "m": (16, False), "j": (16, False),
+               "t": (16, False), "n": (16, False)}
 
 
 def expand_shortcut(args):
@@ -555,7 +626,8 @@ def expand_shortcut(args):
 
 
 def configuration(args):
-    require(not getattr(args, "equal", False) or args.mode == "j", "--equal applies to j only")
+    require(not getattr(args, "equal", False) or args.mode in ("j","n","t"), "--equal applies to j, n and t")
+    require(not getattr(args, "solo", False) or args.mode == "t", "--solo applies to t only")
     if args.mode in PLAIN_MODES:
         n, single = PLAIN_MODES[args.mode]
         require(not args.single, "use a or a8 for a single node")
@@ -568,10 +640,10 @@ def configuration(args):
 
 
 def lane_mode(args, plain, features):
-    if args.mode in ("m","j"):
+    if args.mode in ("m","j","n","t"):
         require(plain and args.b1 in ("auto", "neon") and args.n == 32
                 and not args.ref_prep and not args.ref_head,
-                "m and j require a 32-token limit, plain NEON and default preparation")
+                "m, j, n and t require a 32-token limit, plain NEON and default preparation")
         return "fixed"
     if args.mode == "k":
         require(plain and args.b1 == "auto" and args.n == 32 and "sve2" in features,
@@ -619,7 +691,7 @@ def run(args):
     smoke = args.mode == "s"
     n, single, plain = configuration(args)
     lane = lane_mode(args, plain, features)
-    if args.mode in ("m","j"):
+    if args.mode in ("m","j","n","t"):
         args.b1 = "neon"
     if args.mode == "m":
         print("PROFILE 4 initial + 8 base + 8 joined + 12 traced, then one FFN read pass", flush=True)
@@ -641,7 +713,9 @@ def run(args):
     print("cpu", ",".join(map(str, mask)), "ctx", ctx, "max", limit,
           "plain" if plain else ("approx gap5" if args.fast else "DFlash2 gap0"),
           "B1", args.b1, "SVE2", "sve2" in features, "lane", lane or "off", flush=True)
-    for key in [BIN, MAIN] + ([] if plain else [DRAFT]) + ([COARSE] if args.fast else []):
+    if args.mode == "t":
+        print("T32 experimental 3-bit weights, output may change. First use downloads 1.38 GB extra.", flush=True)
+    for key in [BIN, MAIN] + ([T32] if args.mode=="t" else []) + ([] if plain else [DRAFT]) + ([COARSE] if args.fast else []):
         install(key, args.hf)
     timeout = 45 if smoke else (120 if ctx <= 2048 else 180)
     with tempfile.NamedTemporaryFile(dir=HOME) as f:
@@ -653,8 +727,12 @@ def run(args):
         env.update(placement_env(dual, args.system_pages))
         if args.mode == "m":
             env["NB_METER"] = "1"
-        if args.mode == "j":
+        if args.mode in ("j","n","t"):
             env["NB_TUNE"] = "1"
+            if args.mode == "t":
+                env["NB_T32"] = str(HOME / T32)
+            if args.mode == "n" or (args.mode=="t" and not args.solo):
+                env["NB_REUSE"] = "1"
             if args.equal:
                 env["NB_EQUAL"] = "1"
         if lane:
@@ -689,8 +767,9 @@ def interrupted(sig, frame):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16","f",*PLAIN_MODES],
-                   help="f is 16 --fast, k compares NEON/SVE2, m profiles decode, j runs fused 8+8 decode")
-    p.add_argument("--equal", action="store_true", help="j only, keep 50:50 row and page placement")
+                   help="f is 16 --fast, k compares NEON/SVE2, m profiles decode, j fused G256, n adds lookup, t uses T32 and lookup")
+    p.add_argument("--solo", action="store_true", help="t only, disable history proposals")
+    p.add_argument("--equal", action="store_true", help="j/n/t, keep 50:50 row and page placement")
     p.add_argument("--system-pages", action="store_true", help="retain the system THP policy on dual-node repack buffers")
     p.add_argument("--hf", action="store_true", help="fetch whole weights from Hugging Face")
     p.add_argument("--single", action="store_true", help="place all workers on node 0")

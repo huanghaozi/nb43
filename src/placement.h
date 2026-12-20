@@ -27,6 +27,10 @@ inline std::atomic<bool> pool_ready{false};
 inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
 inline bool parallel_prep,paired_head,lane_weights,lane_trial,measure;
 inline bool tuned,skew;
+inline const char *three;
+inline bool reuse;
+inline std::atomic<unsigned long> both{};
+inline std::atomic<unsigned long> low_count{},low_bytes{};
 inline std::atomic<unsigned> joins{},full_ffn{},qkv{},residual{};
 // The same cut governs first touch and computation. Preserve complete 8-row
 // tiles, complete Q8 blocks for SwiGLU, and equal work within each node.
@@ -68,6 +72,9 @@ inline bool configure(int n){
     lane_weights=getenv("NB_LANE")!=nullptr;
     tuned=getenv("NB_TUNE")!=nullptr;
     skew=tuned&&!getenv("NB_EQUAL");
+    three=getenv("NB_T32");
+    reuse=getenv("NB_REUSE")!=nullptr;
+    if((three||reuse) && !tuned)return false;
     if((measure||tuned) && (!lane_weights||!dual||width!=16||!parallel_prep))return false;
     if(tuned && (measure||strcmp(getenv("NB_LANE"),"fixed")||getenv("NB_FLAT_ASSERT")))return false;
     lane_trial=lane_weights&&!strcmp(getenv("NB_LANE"),"trial");

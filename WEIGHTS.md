@@ -31,3 +31,9 @@ G256 在选定的 Q4_0 线性层上让连续八个 32 元素块共享一个半�
 建议直接使用配套启动器下载和检查 SHA-256，或手动下载三项并核对 SHA256SUMS。普通推理程序对 Nanbeige 和 DFlash2 的支持存在差异。启用候选预筛选或允许近似接受草稿都可能改变回答。模型可能产生事实错误、重复或计算错误。此处没有针对实际双节点主机的整模型吞吐承诺。
 
 This is an unofficial quantized derivative. The target, draft and optional low-rank shortlist are intended for the linked CPU runner. A draft block contains one anchor and up to seven proposed positions. Acceptance depends on the prompt and verification policy. Use generated, committed tokens when measuring throughput.
+
+## 可选的 T32 权重
+
+[T32 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.6)提供 `t32-v1.bin` 的 11 个顺序分片。拼接后 1377644640 字节，SHA-256 为 `e1fb2075a5235d8a15d0342b17178cbb359f39039be1597f6995c0c257f72ee7`。该文件只含 22 个物理层的 154 张线性权重，格式见 [打包程序](tests/pack_t32.py)。需要配合上述 G256 主模型使用。其余参数、嵌入和输出头继续使用原文件。两轮计算都保留。
+
+主模型的 BF16 权重直接进行带激活统计的量化。每连续 32 个值使用一个 binary16 比例和 32 个带符号的 3 位整数，包含比例时平均 3.5 位。修改后的权重使用原模型的 Apache-2.0 许可。精度和回答内容可能与 G256 有差异。

@@ -1,4 +1,4 @@
-// Single-sequence G256 decode on one fixed pool. A return of zero leaves
+// One- or two-position single-sequence decode on one fixed pool. A return of zero leaves
 // every tensor untouched and lets ggml execute the original graph.
 #pragma once
 #include "vec.h"
@@ -11,10 +11,11 @@ static bool active(Tensor *t,ggml_op op){
 }
 static bool vec(Tensor *x,int n){
     return x && x->data && x->type==GGML_TYPE_F32 && x->ne[0]==n &&
-           ggml_nrows(x)==1 && ggml_is_contiguous(x);
+           ggml_nrows(x)==x->ne[1] && (x->ne[1]==1||(n2::reuse&&x->ne[1]==2)) &&
+           ggml_is_contiguous(x);
 }
 static bool matrix(Tensor *y,Tensor *x,int n,int m){
-    if(!active(y,GGML_OP_MUL_MAT)||y->src[1]!=x||!vec(y,m))return false;
+    if(!active(y,GGML_OP_MUL_MAT)||y->src[1]!=x||!vec(y,m)||y->ne[1]!=x->ne[1])return false;
     auto w=y->src[0];
     return w && w->data && w->type==GGML_TYPE_Q4_0 && w->ne[0]==n && w->ne[1]==m &&
            ggml_nrows(w)==m && nbflat::contains(w->data);
@@ -25,16 +26,22 @@ static bool apart(Tensor *a,Tensor *b){
 }
 static bool add_ok(Tensor *y,Tensor *z){
     return active(z,GGML_OP_ADD)&&z->src[0]==y&&vec(z,3072)&&z->data==y->data&&
-           vec(z->src[1],3072)&&apart(y,z->src[1]);
+           vec(z->src[1],3072)&&z->ne[1]==y->ne[1]&&z->src[1]->ne[1]==y->ne[1]&&apart(y,z->src[1]);
 }
 static void add(Params *p,Tensor *z,n2::Rows r){
-    auto dst=(float*)z->data+r.start;
-    ggml_vec_add_f32(r.len,dst,dst,(const float*)z->src[1]->data+r.start);
+    for(int i=0;i<z->ne[1];i++){
+        int off=r.start+i*3072;
+        auto dst=(float*)z->data+off;
+        ggml_vec_add_f32(r.len,dst,dst,(const float*)z->src[1]->data+off);
+    }
     if(!p->ith)n2::residual.fetch_add(1,std::memory_order_relaxed);
 }
 static void pack(Tensor *x,void *q,n2::Rows r){
     auto quant=ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float;
-    quant((const float*)x->data+r.start,(char*)q+(r.start/32)*34,r.len);
+    for(int i=0;i<x->ne[1];i++){
+        int off=r.start+i*x->ne[0];
+        quant((const float*)x->data+off,(char*)q+(off/32)*34,r.len);
+    }
 }
 static void prepare(Params *p,Tensor *x){
     // Both 3072 and 6144 divide into 16 complete sequences of Q8 blocks.
@@ -46,7 +53,7 @@ static void prepare(Params *p,Tensor *x){
 static n2::Rows project(Params *p,Tensor *y,const void *q){
     const int n=y->src[0]->ne[0],m=y->ne[0];
     auto r=n2::rows(n2::rank(p->ith,16),16,m);
-    nbflat::dot(n,m,r.start,r.len,y->src[0]->data,(float*)y->data+r.start,m,q,1,(n/32)*34);
+    nbflat::dot(n,m,r.start,r.len,y->src[0]->data,(float*)y->data+r.start,m,q,y->ne[1],(n/32)*34);
     return r;
 }
 static int ffn(Params *p,Tensor **v,int left){
@@ -54,16 +61,19 @@ static int ffn(Params *p,Tensor **v,int left){
     Tensor *a=v[0],*b=v[1],*s=v[2],*d=v[3],*x=a->src[1];
     if(!vec(x,3072)||!matrix(a,x,3072,10752)||!matrix(b,x,3072,10752)||
        !active(s,GGML_OP_GLU)||ggml_get_glu_op(s)!=GGML_GLU_OP_SWIGLU||
-       s->src[0]!=a||s->src[1]!=b||!vec(s,10752)||!matrix(d,s,10752,3072)||
+       s->src[0]!=a||s->src[1]!=b||!vec(s,10752)||s->ne[1]!=x->ne[1]||!matrix(d,s,10752,3072)||
        !apart(a,b)||!apart(a,s)||!apart(b,s)||!apart(s,d))return 0;
     const bool residual=left>=5 && add_ok(d,v[4]);
     // Private to this single graph executor. The gate input remains live
     // until every worker has finished both reads. Never pack over it.
-    alignas(128) static unsigned char down[10752/32*34];
+    alignas(128) static unsigned char down[2*10752/32*34];
     prepare(p,x);
     const auto r=project(p,a,p->wdata);
     project(p,b,p->wdata);
-    ggml_vec_swiglu_f32(r.len,(float*)s->data+r.start,(float*)a->data+r.start,(float*)b->data+r.start);
+    for(int i=0;i<x->ne[1];i++){
+        int off=r.start+i*10752;
+        ggml_vec_swiglu_f32(r.len,(float*)s->data+off,(float*)a->data+off,(float*)b->data+off);
+    }
     pack(s,down,r);
     ggml_barrier(p->threadpool);
     const auto out=project(p,d,down);
@@ -112,7 +122,7 @@ static int output(Params *p,Tensor **v,int left){
 }
 }
 extern "C" int nb_decode_group(ggml_compute_params *p,ggml_tensor **v,int left){
-    if(!n2::tuned||p->nth!=16||!p->wdata||p->wsize<192*34||left<2)return 0;
+    if(!n2::tuned||p->nth!=16||!p->wdata||p->wsize<192*34*(n2::reuse?2u:1u)||left<2)return 0;
     switch(v[0]->ne[0]){
         case 10752:return nbgroup::ffn(p,v,left);
         case 6144:return nbgroup::attention(p,v,left);
