@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.3"
+VERSION = "v0.1.4"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
 BIN = "nb43-" + VERSION
@@ -162,7 +162,7 @@ MANIFEST = {
   }
 }
 FILES, PARTS = MANIFEST["files"], MANIFEST["parts"]
-FILES[BIN] = dict(bytes=9019664, sha256="ecc3ad7f65302f3315242f5619df6931349c91a2dab2355556588bd7d589e3ce", parts=["nb43"])
+FILES[BIN] = dict(bytes=9025792, sha256="0d2c80bf0432831bf8fbe32d9e4e17f1d745086de5866809ff22b8d4f7c5f380", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -527,7 +527,8 @@ def monitor(command, env, mask, timeout, paths, before):
     answer = out.decode("utf-8","replace").strip()
     print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
-            "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ", "LANE ", "PAIR ")
+            "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ", "LANE ", "PAIR ",
+            "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
     metrics = [re.sub(r"path=.*? n=", "n=", x) for x in lines if x.startswith(keep)]
     print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
@@ -544,7 +545,7 @@ def guard(paths, n):
 
 
 PLAIN_MODES = {"p": (4, False), "a": (4, True), "p8": (8, False),
-               "a8": (8, True), "p16": (16, False), "k": (16, False)}
+               "a8": (8, True), "p16": (16, False), "k": (16, False), "m": (16, False)}
 
 
 def expand_shortcut(args):
@@ -566,6 +567,11 @@ def configuration(args):
 
 
 def lane_mode(args, plain, features):
+    if args.mode == "m":
+        require(plain and args.b1 in ("auto", "neon") and args.n == 32
+                and not args.ref_prep and not args.ref_head,
+                "m compares 32 plain NEON tokens using the default activation preparation")
+        return "fixed"
     if args.mode == "k":
         require(plain and args.b1 == "auto" and args.n == 32 and "sve2" in features,
                 "k needs SVE2, --b1 auto and a 32-token limit")
@@ -612,6 +618,9 @@ def run(args):
     smoke = args.mode == "s"
     n, single, plain = configuration(args)
     lane = lane_mode(args, plain, features)
+    if args.mode == "m":
+        args.b1 = "neon"
+        print("PROFILE 4 initial + 8 base + 8 joined + 12 traced, then one FFN read pass", flush=True)
     limit = 8 if smoke else args.n
     ctx = 512 if smoke else args.ctx
     require(1 <= limit <= min(512, ctx-32), "invalid generation length")
@@ -640,6 +649,8 @@ def run(args):
                    NB_DRP="1.05", NB_TRIM="1", NB_DROP="1", NB_LAZY="1", NB_FLAT="1",
                    NB_N2_B1=args.b1, NB_PROMPT=f.name, NB_PRINT="1")
         env.update(placement_env(dual, args.system_pages))
+        if args.mode == "m":
+            env["NB_METER"] = "1"
         if lane:
             env["NB_LANE"] = lane
         if args.ref_prep:
@@ -672,7 +683,7 @@ def interrupted(sig, frame):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16","f",*PLAIN_MODES],
-                   help="f is 16 --fast, k is a 16-thread plain NEON/SVE2 comparison")
+                   help="f is 16 --fast, k compares NEON/SVE2, m profiles 16-thread plain decode")
     p.add_argument("--system-pages", action="store_true", help="retain the system THP policy on dual-node repack buffers")
     p.add_argument("--hf", action="store_true", help="fetch whole weights from Hugging Face")
     p.add_argument("--single", action="store_true", help="place all workers on node 0")

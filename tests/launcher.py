@@ -16,6 +16,18 @@ def digest(data):
 
 
 class Test(unittest.TestCase):
+    def test_profile(self):
+        args = SimpleNamespace(mode="m", plain=False, single=False, fast=False,
+                               lane=False, b1="auto", n=32, ref_prep=False, ref_head=False)
+        self.assertEqual(b.configuration(args), (16, False, True))
+        self.assertEqual(b.lane_mode(args, True, set()), "fixed")
+        for kw in [dict(n=64),dict(ref_prep=True),dict(ref_head=True),dict(b1="legacy")]:
+            with self.assertRaises(RuntimeError):
+                b.lane_mode(SimpleNamespace(**{**vars(args), **kw}), True, set())
+        for k in ("single","fast"):
+            with self.assertRaises(RuntimeError):
+                b.configuration(SimpleNamespace(**{**vars(args), k: True}))
+
     def test_lane(self):
         args = SimpleNamespace(mode="k", plain=False, single=False, fast=False,
                                lane=False, b1="auto", n=32)
@@ -119,8 +131,11 @@ class Test(unittest.TestCase):
     def test_private_and_timeout(self):
         with tempfile.TemporaryDirectory() as d, patch.object(b,"HOME",Path(d)):
             b.private_dir(Path(d))
-            with self.assertRaisesRegex(RuntimeError, "wall timeout"):
-                b.monitor(["/bin/sleep","3"], {}, [min(os.sched_getaffinity(0))], 0, [], {})
+            # A zero CPU budget can deliver SIGXCPU before the parent checks
+            # wall time. Isolate timeout cleanup from unrelated host pressure.
+            with patch.object(b,"stop_reason",return_value=None), \
+                    self.assertRaisesRegex(RuntimeError, "wall timeout"):
+                b.monitor(["/bin/sleep","3"], {}, [min(os.sched_getaffinity(0))], 1, [], {})
 
 
 if __name__=="__main__":

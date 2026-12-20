@@ -1,6 +1,7 @@
 // Non-speculative control. Leave the last input position in the decode interval,
 // just as in the speculative path. No candidate pruning or draft model.
 #include "flat1.h"
+#include "diagnose.h"
 static ggml_threadpool_t attach_pool(llama_context *ctx,llama_context *draft) {
     auto cfg=ggml_threadpool_params_default(n2::width);
     cfg.strict_cpu=true;
@@ -22,6 +23,8 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     auto ids=common_tokenize(ctx,text,false,true);
     if(ids.size()<2||ids[0]!=llama_vocab_bos(vocab)||ids[1]==ids[0]||
        ids.size()+limit+8>llama_n_ctx(ctx)||ids.size()>llama_n_batch(ctx))return 4;
+    if(n2::measure && (limit!=32 || n2::lane_trial || nb43_current()!=nb43_neon))return 25;
+    nbdiag::Run profile;
     if(n2::lane_weights&&!nb43_current())return 20;
     if(n2::lane_trial && (limit!=32||nb43_current()!=nb43_s128)){
         fprintf(stderr,"trial requires 32 outputs and SVE2 VL=128\n");
@@ -44,11 +47,13 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     int done=0;
     for(;done<limit;done++){
         if(n2::lane_trial && done%4==0)n2::lane_neon.store(order[done/4]!=0);
+        if(n2::measure)profile.begin(done);
         batch.clear();
         batch.add(id,int(ids.size())-1+done,0,true);
         if(llama_process(ctx,LLAMA_PROCESS_TYPE_DECODE,batch.get()))return 10;
         float *logits=llama_get_logits_ith(ctx,0);
         if(!logits)return 11;
+        if(n2::measure)profile.ready=nb_now();
         penalty.apply(logits,{});
         id=max_neon(logits,llama_vocab_n_tokens(vocab));
         if(id<0)return 12;
@@ -57,6 +62,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         digest=(digest^uint32_t(id))*1099511628211ULL;
         auto s=common_token_to_piece(ctx,id);
         fwrite(s.data(),1,s.size(),stdout);fflush(stdout);
+        if(n2::measure)profile.end(done);
         if(n2::lane_trial && done%4==3){
             int64_t now=ggml_time_us();
             slices[done/4]=now-mark;
@@ -64,6 +70,8 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         }
     }
     double sec=(ggml_time_us()-generated)*1.e-6;
+    nbdiag::mode.store(NB_OFF);
+    if(n2::measure)profile.report(done);
     fprintf(stderr,"\nPLAIN n=%zu prefill=%.5f all=%.6f net=%d tps=%.4f eos=%d\n",ids.size(),
             (generated-start)*1.e-6,sec,done,done/sec,(int)eos);
     fprintf(stderr,"DIGEST %016llx\n",(unsigned long long)digest);
@@ -83,5 +91,6 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     extern void flat_log();flat_log();metrics("decoded");n2::summary();
     llama_detach_threadpool(ctx);
     ggml_threadpool_free(pool);
+    if(n2::measure&&done==32)nbdiag::scan();
     return 0;
 }

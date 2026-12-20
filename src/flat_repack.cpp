@@ -4235,6 +4235,7 @@ static int repack_mxfp4_to_mxfp4_8_bl(struct ggml_tensor * t, int interleave_blo
 #include "placement.h"
 #include "bound_head.h"
 #include "nb43_flat_runtime.h"
+#include "ffn_pair.h"
 namespace ggml::cpu::repack {
 // repack
 template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS>

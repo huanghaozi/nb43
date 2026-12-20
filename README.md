@@ -2,14 +2,14 @@
 
 一个面向 Linux ARM64 的单请求实验版。支持主模型独立生成和 DFlash2 推测解码，使用非思考模板。需要 ARMv8.6-A 级别 CPU，包含 FP16、DotProd、I8MM。SVE2 且向量长度为 128 位时，单位置 G256 矩阵自动选用固定宽度内核。其他向量长度回退到 NEON。只用 CPU。
 
-[下载程序](https://github.com/huanghaozi/nb43/releases/tag/v0.1.3) · [GitHub 权重分片](https://github.com/huanghaozi/nb43/releases/tag/weights-v1) · [Hugging Face 完整权重](https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF) · [模型来源与变更](WEIGHTS.md) · [SHA-256](SHA256SUMS) · [编译和验证](BUILD.md)
+[下载程序](https://github.com/huanghaozi/nb43/releases/tag/v0.1.4) · [GitHub 权重分片](https://github.com/huanghaozi/nb43/releases/tag/weights-v1) · [Hugging Face 完整权重](https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF) · [模型来源与变更](WEIGHTS.md) · [SHA-256](SHA256SUMS) · [编译和验证](BUILD.md)
 
 ## 第一次运行
 
 用普通用户进入有写权限且允许执行程序的目录，预留 4 GiB 磁盘。依赖 Python 3.9+ 和 GNU wget。若目录中已有同名脚本，请换一个新目录。无需 sudo、编译或安装 pip 包。
 
 ```sh
-wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.3/b.py
+wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.4/b.py
 python3 b.py s
 ```
 
@@ -31,18 +31,40 @@ python3 b.py s
 
 ## 从旧版升级
 
-已经运行过旧版时，在原脚本目录用另一个文件名下载。保留原有的 `b.py`、`c.py` 和 `d.py`。各版共用权重目录，新程序约 9 MB，脚本名 `e.py` 和本版 `b.py` 的内容完全相同。
+已经运行过旧版时，在原脚本目录用另一个文件名下载。保留原有的 `b.py`、`c.py`、`d.py` 和 `e.py`。各版共用权重目录，新程序约 9 MB，脚本名 `f.py` 和本版 `b.py` 的内容完全相同。
 
 ```sh
-wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.3/e.py
+wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.4/f.py
 ```
+
+## 单次定位解码瓶颈
+
+在空闲时，已验证 8+8 线程可以正常运行的双节点服务器可执行以下命令。默认问题的上限是 32 个输出 token。用普通用户，无需 perf 或额外权限。
+
+```sh
+python3 f.py m
+```
+
+`m` 固定用主模型、四字节布局和 NEON。只生成一条序列，无草稿、无第二份权重、无自动扫参。前四个位置单独报告。后 28 个位置以两个为一段交错分配给原路径 B、合并路径 J 和详细计时 T。三组平均位置一致，生成位置不同。各段都正常生成，所有位置都计入总解码速度。实验性的 J 只在 `m` 的指定位置生效。
+
+| 行 | 如何看 |
+|---|---|
+| TIME | 首个位置、随后三个、B 的 8 个、J 的 8 个、T 的 12 个位置各自的平均毫秒/token。先看 base 和 trace 的差距，估计测量扰动和时序波动 |
+| TEST | B 和 J 的各个两位置均值。joined 表示实际共用量化的投影对数。满额为 8 × 44 = 352。合并只适用于两个相邻、共用输入且输出分离的前馈投影 |
+| OPS | 每个详细计时位置的算子次数，up 包括上投影和门控，qo 是查询和输出投影，kv 是键值投影 |
+| COST、REST | 各类操作平均毫秒/token。up + down 是 FFN 的三个线性投影，attn 是 Flash Attention。other 包括其余图节点，sample 包括选词及输出，gap 是主机侧和未归类的剩余时间 |
+| WAIT | 16 个工作线程的平均等待毫秒/token。outer 是图节点间屏障，inner 是节点内部屏障，ffn 是两者在前馈投影中的子集。这些时间已包含在 COST 和 other 中。ffn_work_A / B 为每节点线程在 FFN 投影内扣除屏障后的平均时间，仍可能受调度抢占影响 |
+| READ | 生成完成、原线程池释放后，按原行分片在相同 16 个 CPU 上只读一遍 66 个 FFN 矩阵的权重和比例表，共约 1.11 GB。GBs 是本次读吞吐，twice_ms 是同速读两遍的折算耗时。start_skew_ms 是最早和最晚线程启动的时间差 |
+| PLAIN、DONE | PLAIN 包含 32 个位置的全部解码，混合了不同路径。READ 不计入解码，计入进程总时间。若提前结束则跳过只读测试 |
+
+先检查 `DIGEST`、`pins`、`WORK`、`VmSwap` 与 `joined`，再将最大的耗时项与 25 ms/token 的目标比较。若 FFN 耗时明显高于同权重读取参照，检查同步等待与两节点工作量，再评估计算核。若接近读取参照，则评估减少读量或让一次读取服务多个位置。只读测试不含矩阵乘法、逐层依赖和相同的屏障，缓存、调度和频率也会变化。不能把差值全归给计算，亦不能把该值当作 DRAM 硬上限。屏障等待包括负载不均、抢占及同步，无法单独证明是跨节点传输。
 
 ## 单位置 NEON 和 SVE2 对照
 
 仅在已验证 8+8 线程能够正常运行、SVE2 向量长度为 128 位的双节点机器上选择 `k`。用普通用户运行，在服务器空闲时单独测一次。
 
 ```sh
-python3 e.py k
+python3 f.py k
 ```
 
 该命令只加载主模型一次，使用同一份权重缓冲区。Q4 权重每四个字节一组，按输出行交错放置。两种算子都用带索引的 SDOT，每个累加通道对应一个输出行。保留每 32 个激活值的独立缩放、原有浮点累加顺序和贪心选词。不加载草稿或预筛选矩阵，不更改 GGUF 文件。默认 `p16` 仍用旧布局。
@@ -55,10 +77,10 @@ python3 e.py k
 
 | 可选对照 | 作用 |
 |---|---|
-| `python3 e.py p16` | 旧布局，自动选择单位置算子 |
-| `python3 e.py p16 --lane` | 新布局，支持 128 位 SVE2 时使用 SVE2，其余回退 NEON |
-| `python3 e.py p16 --lane --b1 neon` | 新布局，固定使用 NEON |
-| `python3 e.py p8 --lane` | 同一种新布局，双节点 4+4 线程 |
+| `python3 f.py p16` | 旧布局，自动选择单位置算子 |
+| `python3 f.py p16 --lane` | 新布局，支持 128 位 SVE2 时使用 SVE2，其余回退 NEON |
+| `python3 f.py p16 --lane --b1 neon` | 新布局，固定使用 NEON |
+| `python3 f.py p8 --lane` | 同一种新布局，双节点 4+4 线程 |
 
 `--lane` 仅适用于主模型单独解码，与 `--b1 legacy` 不兼容。原有的无参数只读检查、CPU 与内存保护和上下文限制继续生效。
 
@@ -68,11 +90,11 @@ python3 e.py k
 
 | 命令 | 主模型解码和验证 |
 |---|---|
-| `python3 e.py p16` | 8+8 线程，主模型独立解码，使用分块激活量化 |
-| `python3 e.py f` | 等同 `16 --fast`，8+8 线程，DFlash2 近似验收，可能改变输出 |
-| `python3 e.py f --ref-head` | 仅将词表筛选恢复为原来的 8 个工作线程 |
-| `python3 e.py f --ref-prep` | 仅恢复原始激活量化及打包方法 |
-| `python3 e.py f --ref-prep --ref-head` | 同版程序中同时关闭两项算子改动 |
+| `python3 f.py p16` | 8+8 线程，主模型独立解码，使用分块激活量化 |
+| `python3 f.py f` | 等同 `16 --fast`，8+8 线程，DFlash2 近似验收，可能改变输出 |
+| `python3 f.py f --ref-head` | 仅将词表筛选恢复为原来的 8 个工作线程 |
+| `python3 f.py f --ref-prep` | 仅恢复原始激活量化及打包方法 |
+| `python3 f.py f --ref-prep --ref-head` | 同版程序中同时关闭两项算子改动 |
 
 自 v0.1.2 起，把适用的单位置和八位置激活按 256 个输入元素分块。八位置验证时，各线程各自完成整块的 Q8 量化与 I8MM 打包。在 16 线程的近似档，每两个线程共同处理原先一个词表分片。保留八个分片的阈值、采样方式与候选并集。权重与验收间距不变。程序不自动升档，不改系统设置。
 
@@ -85,12 +107,12 @@ python3 e.py k
 
 | 命令 | CPU 布局 | 双节点重排区的页面策略 |
 |---|---|---|
-| `python3 e.py p` | 2+2 | 请求使用基础页 |
-| `python3 e.py p --system-pages` | 2+2 | 遵循系统默认，保留分片 |
-| `python3 e.py a` | 单节点 4 | 遵循系统默认 |
-| `python3 e.py a8` | 单节点 8 | 遵循系统默认 |
-| `python3 e.py p8` | 4+4 | 请求使用基础页 |
-| `python3 e.py p16` | 8+8 | 请求使用基础页 |
+| `python3 f.py p` | 2+2 | 请求使用基础页 |
+| `python3 f.py p --system-pages` | 2+2 | 遵循系统默认，保留分片 |
+| `python3 f.py a` | 单节点 4 | 遵循系统默认 |
+| `python3 f.py a8` | 单节点 8 | 遵循系统默认 |
+| `python3 f.py p8` | 4+4 | 请求使用基础页 |
+| `python3 f.py p16` | 8+8 | 请求使用基础页 |
 
 本版在双节点模式下，只对新分配的 CPU 重排缓冲区内部整页调用 `madvise(MADV_NOHUGEPAGE)`，然后由两组 CPU 分别首次写入对应的权重分片。目的是让相邻分片有机会按基础页独立放置。没有修改宿主机透明大页设置、强制迁移或复制整份权重。系统不接受该提示时，保留原有的首次写入策略并记录错误码。使用 `--system-pages` 可隔离这一改动。比较不同 CPU 数量时请留意系统负载和短测试波动。
 
