@@ -15,20 +15,28 @@ replace("void ggml_barrier(struct ggml_threadpool * tp) {",
 static void nb_orig_barrier(struct ggml_threadpool * tp) {''')
 at = source.index("\n}", source.index("static void nb_orig_barrier(")) + 2
 source = source[:at] + """
+static _Thread_local int nb_dual_ith = -1;
 void ggml_barrier(struct ggml_threadpool * tp) {
-    if (!nb_current) { nb_orig_barrier(tp); return; }
-    uint64_t t = nb_now();
-    nb_orig_barrier(tp);
-    nb_current->inner += nb_now() - t;
+    uint64_t t = nb_current ? nb_now() : 0;
+    if (nb_dual_ith >= 0) nb_dual_wait(nb_dual_ith);
+    else nb_orig_barrier(tp);
+    if (nb_current) nb_current->inner += nb_now() - t;
 }
 """ + source[at:]
 loop = "    for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort,"
 replace(loop, """    const int nb_mode = (params.nth == 16 || params.nth == 24) ? nb_stage_now() : NB_OFF;
+    const bool nb_dual = params.nth == 24 && (nb_mode == NB_DUAL || nb_mode == NB_DUAL_TRACE);
+    nb_dual_ith = nb_dual ? state->ith : -1;
+    int nb_packed_idx = -1;
 """ + loop)
+# Restore the pool's own final rendezvous, including no-op/abort paths.
+finish = "    ggml_barrier(state->threadpool);"
+idx = source.index("\n" + finish + "\n", source.index(loop))
+source = source[:idx] + "\n    nb_dual_ith = -1;" + source[idx:]
 replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);",
         """        uint64_t begin = 0;
-        if (nb_mode == NB_TRACE || nb_mode == NB_TEAM_TRACE) {
-            nb_current = &nb_workers[state->ith].part[nb_class(node)];
+        if (nb_mode == NB_TRACE || nb_mode == NB_TEAM_TRACE || nb_mode == NB_DUAL_TRACE) {
+            nb_current = &(nb_dual ? nb_alt : nb_workers)[state->ith].part[nb_class(node)];
             begin = nb_now();
         }
         int n_fused = 0;
@@ -36,11 +44,21 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
             node_n+1 < cgraph->n_nodes && !cplan->abort_callback) {
             n_fused = nb_join_ffn(&params,node,cgraph->nodes[node_n+1]);
         }
-        if ((nb_mode == NB_TUNE || nb_mode == NB_TEAM_TRACE) && !params.use_ref && node->op == GGML_OP_MUL_MAT &&
+        if ((nb_mode == NB_TUNE || nb_mode == NB_TEAM_TRACE || nb_dual) && !params.use_ref && node->op == GGML_OP_MUL_MAT &&
             !cplan->abort_callback) {
-            n_fused = nb_decode_group(&params,cgraph->nodes+node_n,cgraph->n_nodes-node_n);
+            int flags = nb_dual && nb_packed_idx == node_n ? 1 : 0;
+            if (nb_dual && node->ne[0] == 10752 && node_n+3 < cgraph->n_nodes &&
+                ggml_node_has_n_uses(cgraph,node_n,1) && ggml_node_has_n_uses(cgraph,node_n+1,1) &&
+                ggml_node_has_n_uses(cgraph,node_n+2,1)) flags |= 2;
+            n_fused = nb_decode_group(&params,cgraph->nodes+node_n,cgraph->n_nodes-node_n,flags);
         }
-        if (!n_fused) n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);""")
+        if (!n_fused) n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
+        // The fused one-position RMS+MUL is produced entirely by worker 0.
+        // Complete its Q8 input before the existing outer publication barrier.
+        if (nb_dual && n_fused == 1 && node->op == GGML_OP_RMS_NORM &&
+            !params.use_ref && !cplan->abort_callback && node_n+2 < cgraph->n_nodes &&
+            nb_early_pack(&params,cgraph->nodes[node_n+1],cgraph->nodes[node_n+2]))
+            nb_packed_idx = node_n+2;""")
 edge = """        if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }"""

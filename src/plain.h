@@ -55,10 +55,12 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     auto id=ids.back();
     bool eos=false;
     int done=0;
+    nbteam::Run compare;
     while(done<limit&&!eos){
         if(n2::lane_trial && done%4==0)n2::lane_neon.store(order[done/4]!=0);
         if(n2::measure)profile.begin(done);
-        if(n2::team&&done==4)nbdiag::mode.store(NB_TEAM_TRACE);
+        if(n2::team)nbdiag::mode.store(nbteam::variant(done)?
+            (done<4?NB_DUAL:NB_DUAL_TRACE):(done<4?NB_TUNE:NB_TEAM_TRACE));
         const int pos=int(ids.size())-1+done;
         const int64_t tick=n2::reuse?ggml_time_us():0;
         int guess=-1;
@@ -86,7 +88,9 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
             auto s=common_token_to_piece(ctx,id);
             fwrite(s.data(),1,s.size(),stdout);fflush(stdout);
             if(n2::tuned){
+                const int64_t prev=last;
                 last=ggml_time_us();
+                if(n2::team)compare.finish(done,last-prev);
                 if(done==0)first=last;
                 if(done==3)warm=last;
             }
@@ -150,7 +154,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     llama_detach_threadpool(ctx);
     ggml_threadpool_free(pool);
     if(n2::measure&&done==32)nbdiag::scan();
-    if(n2::team)nbteam::report(rounds);
+    if(n2::team)nbteam::report(rounds,done,compare);
     if(n2::fast3&&!n2::team&&done==32&&!tcheck::report())return 28;
     return 0;
 }

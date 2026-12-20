@@ -70,10 +70,11 @@ static int kv_team(Params *p,Tensor **v,int left){
     piece(v[0],slot*len,len);
     ggml_compute_forward_rope(&own,v[2]);
     // No producer can enter a later epoch before the global O barrier.
-    const uint64_t before=nb_stage_now()==NB_TEAM_TRACE?nb_now():0;
+    const int mode=nb_stage_now();
+    const uint64_t before=(mode==NB_TEAM_TRACE||mode==NB_DUAL_TRACE)?nb_now():0;
     for(int peer=first;peer<first+2;peer++)
         while(ready[peer].seq.load(std::memory_order_acquire)!=epoch)asm volatile("yield");
-    if(before)nb_workers[p->ith].kv_wait+=nb_now()-before;
+    if(before)(mode==NB_DUAL_TRACE?nb_alt:nb_workers)[p->ith].kv_wait+=nb_now()-before;
     nb_team_heads(&own,v[18]);
     // O uses a different input buffer. Peers may still be projecting Q.
     pack(v[19],down, {slot*len,len},down_in);

@@ -34,8 +34,17 @@ class Test(unittest.TestCase):
             else:
                 self.assertEqual(b.configuration(a), (16,False,True))
 
+    def test_keep_path_metrics(self):
+        for s in ("BLOCK ms/t ffn=17 attn_path=8 head=3 rest=1 n=28",
+                  "BLOCK new ms/t ffn=17 attn_path=8 head=3 rest=1 n=14",
+                  "MATCH net_each=14 base_tps=30 new_tps=31"):
+            self.assertEqual(b.metric_line(s),s)
+        self.assertEqual(b.metric_line("DFLASH path=/tmp/a n=b file n=20 tps=13"),
+                         "DFLASH n=20 tps=13")
+        self.assertEqual(b.metric_line("DFLASH path=/tmp/q"),"DFLASH incomplete")
+
     def test_kv_teams(self):
-        for mode,n in [("24",24),("z16",16)]:
+        for mode,n in [("ab",24),("24",24),("z16",16)]:
             a = SimpleNamespace(mode=mode, plain=False, single=False, fast=False,
                                 lane=False, b1="auto", n=32, ref_prep=False, ref_head=False)
             self.assertEqual(b.configuration(a), (n,False,True))

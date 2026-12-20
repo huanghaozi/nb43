@@ -4,6 +4,9 @@
 #include "vec.h"
 #include "ops.h"
 #include "t32_fast.h"
+#include "dual_barrier.h"
+static nbdual::Barrier node_sync;
+extern "C" void nb_dual_wait(int ith){node_sync.wait(n2::rank(ith,24));}
 namespace nbgroup {
 using Tensor=ggml_tensor;
 using Params=ggml_compute_params;
@@ -82,7 +85,40 @@ static inline void hint_ffn(Params *p,Tensor *y){
     const auto *w=(const char*)y->src[0]->data+t32::bytes(y->src[0]->ne[0],r.start);
     for(int j=0;j<2048;j+=64)__builtin_prefetch(w+j,0,2);
 }
-static int ffn(Params *p,Tensor **v,int left){
+// The pinned single-row RMS+MUL writes the full row on worker 0.
+// Other workers can start pulling their local shard while it is produced.
+// The graph's existing RMS barrier publishes both the FP32 and Q8 rows.
+extern "C" int nb_early_pack(Params *p,Tensor *x,Tensor *next){
+    if(!n2::dual_opt||p->nth!=24||!vec(x,3072)||x->ne[1]!=1||
+       (next->ne[0]!=10752&&next->ne[0]!=6144)||!matrix(next,x,3072,next->ne[0]))return 0;
+    if(p->ith==0){
+        alignas(128) unsigned char tmp[96*34];
+        ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float((const float*)x->data,tmp,3072);
+        tfast::prepare(main_in,tmp,0,3072);
+        n2::early++;n2::prep1++;
+    }
+    hint_ffn(p,next);
+    return 1;
+}
+// Only called for three single-use, non-output tensors. The full-width
+// hidden vectors don't need to be materialized in shared graph storage.
+static void local_gate(Params *p,Tensor *gate,Tensor *up,Tensor *d){
+    const auto r=n2::rows(n2::rank(p->ith,24),24,10752);
+    alignas(128) float a[480],b[480],s[480];
+    alignas(128) unsigned char tmp[15*34];
+    if(r.len>480||r.len%32||r.start%32)std::abort();
+    const int offset=r.start/8*96;
+    const auto *w=(const t32::Panel*)gate->src[0]->data+offset;
+    const auto *u=(const t32::Panel*)up->src[0]->data+offset;
+    tfast::dot(3072,r.len,w,main_in,a);
+    tfast::dot(3072,r.len,u,main_in,b);
+    hint_ffn(p,d);
+    ggml_vec_swiglu_f32(r.len,s,a,b);
+    ggml_get_type_traits_cpu(GGML_TYPE_Q8_0)->from_float(s,tmp,r.len);
+    tfast::prepare(down_in,tmp,r.start,r.len,r.start/32);
+    if(!r.start){n2::b1+=2;n2::priv_ffn++;}
+}
+static int ffn(Params *p,Tensor **v,int left,int flags){
     if(left<4)return 0;
     Tensor *a=v[0],*b=v[1],*s=v[2],*d=v[3],*x=a->src[1];
     if(!vec(x,3072)||!matrix(a,x,3072,10752)||!matrix(b,x,3072,10752)||
@@ -92,22 +128,27 @@ static int ffn(Params *p,Tensor **v,int left){
     const bool residual=left>=5 && add_ok(d,v[4]);
     // Private to this single graph executor. The gate input remains live
     // until every worker has finished both reads. Never pack over it.
-    hint_ffn(p,a);
-    prepare(p,x);
+    if(!(flags&1)){
+        hint_ffn(p,a);
+        prepare(p,x);
+    }
     if(n2::fast3&&!n2::team&&!p->ith&&n2::gate_count<22){
         // Capture one real activation and non-owning pointers for a bounded
         // post-run check. No extra work on the weights in the timed path.
         if(!n2::gate_count)memcpy(n2::gate_q,p->wdata,sizeof(n2::gate_q));
         n2::gate[n2::gate_count++]=a->src[0]->data;
     }
-    const auto r=project(p,a,p->wdata);
-    project(p,b,p->wdata);
-    hint_ffn(p,d);
-    for(int i=0;i<x->ne[1];i++){
-        int off=r.start+i*10752;
-        ggml_vec_swiglu_f32(r.len,(float*)s->data+off,(float*)a->data+off,(float*)b->data+off);
+    if(flags&2)local_gate(p,a,b,d);
+    else{
+        const auto r=project(p,a,p->wdata);
+        project(p,b,p->wdata);
+        hint_ffn(p,d);
+        for(int i=0;i<x->ne[1];i++){
+            int off=r.start+i*10752;
+            ggml_vec_swiglu_f32(r.len,(float*)s->data+off,(float*)a->data+off,(float*)b->data+off);
+        }
+        pack(s,down,r,down_in);
     }
-    pack(s,down,r,down_in);
     ggml_barrier(p->threadpool);
     const auto out=project(p,d,down);
     if(residual)add(p,v[4],out);
@@ -124,7 +165,7 @@ static bool rope(Tensor *x,Tensor *view,Tensor *r){
            ggml_nbytes(r)==ggml_nbytes(x)&&r->src[1]&&!r->src[2];
 }
 #include "kv_team.h"
-static int attention(Params *p,Tensor **v,int left){
+static int attention(Params *p,Tensor **v,int left,int flags){
     if(left<8)return 0;
     Tensor *q=v[0],*val=v[3],*k=v[5],*x=q->src[1];
     if(!vec(x,3072)||!matrix(q,x,3072,6144)||!matrix(val,x,3072,1024)||
@@ -133,7 +174,7 @@ static int attention(Params *p,Tensor **v,int left){
        !apart(q,val)||!apart(q,k)||!apart(val,k))return 0;
     // The short fallback leaves both cache updates in the upstream graph.
     for(auto t:{q,val,k})if(!apart(t,x)||!apart(t,v[2]->src[1]))return 0;
-    prepare(p,x);
+    if(!(flags&1))prepare(p,x);
     if(n2::team&&team_ok(v,left))return kv_team(p,v,left);
     project(p,q,p->wdata);
     project(p,val,p->wdata);
@@ -155,11 +196,11 @@ static int output(Params *p,Tensor **v,int left){
     return 1;
 }
 }
-extern "C" int nb_decode_group(ggml_compute_params *p,ggml_tensor **v,int left){
+extern "C" int nb_decode_group(ggml_compute_params *p,ggml_tensor **v,int left,int flags){
     if(!n2::tuned||p->nth!=n2::width||!p->wdata||p->wsize<192*34*(n2::reuse?2u:1u)||left<2)return 0;
     switch(v[0]->ne[0]){
-        case 10752:return nbgroup::ffn(p,v,left);
-        case 6144:return nbgroup::attention(p,v,left);
+        case 10752:return nbgroup::ffn(p,v,left,flags);
+        case 6144:return nbgroup::attention(p,v,left,flags);
         case 3072:return nbgroup::output(p,v,left);
         default:return 0;
     }

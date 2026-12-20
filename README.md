@@ -2,14 +2,14 @@
 
 一个面向 Linux ARM64 的单请求实验版。支持主模型独立生成和 DFlash2 推测解码，使用非思考模板。需要 ARMv8.6-A 级别 CPU，包含 FP16、DotProd、I8MM。SVE2 且向量长度为 128 位时，单位置 G256 矩阵自动选用固定宽度内核。其他向量长度回退到 NEON。只用 CPU。
 
-[下载程序](https://github.com/huanghaozi/nb43/releases/tag/v0.1.8) · [GitHub 权重分片](https://github.com/huanghaozi/nb43/releases/tag/weights-v1) · [Hugging Face 完整权重](https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF) · [模型来源与变更](WEIGHTS.md) · [SHA-256](SHA256SUMS) · [编译和验证](BUILD.md)
+[下载程序](https://github.com/huanghaozi/nb43/releases/tag/v0.1.9) · [GitHub 权重分片](https://github.com/huanghaozi/nb43/releases/tag/weights-v1) · [Hugging Face 完整权重](https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF) · [模型来源与变更](WEIGHTS.md) · [SHA-256](SHA256SUMS) · [编译和验证](BUILD.md)
 
 ## 第一次运行
 
 用普通用户进入有写权限且允许执行程序的目录，预留 4 GiB 磁盘。依赖 Python 3.9+ 和 GNU wget。若目录中已有同名脚本，请换一个新目录。无需 sudo、编译或安装 pip 包。
 
 ```sh
-wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.8/b.py
+wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.9/b.py
 python3 b.py s
 ```
 
@@ -31,25 +31,39 @@ python3 b.py s
 
 ## 从旧版升级
 
-已经运行过旧版时，在原脚本目录用另一个文件名下载。保留原有的 `b.py`、`c.py`、`d.py`、`e.py`、`f.py`、`g.py`、`h.py` 和 `i.py`。各版共用权重目录，新程序约 9 MB，脚本名 `j.py` 和本版 `b.py` 的内容完全相同。
+已经运行过旧版时，在原脚本目录用另一个文件名下载。保留原有的 `b.py`、`c.py`、`d.py`、`e.py`、`f.py`、`g.py`、`h.py`、`i.py` 和 `j.py`。各版共用权重目录，新程序约 9 MB，脚本名 `k.py` 和本版 `b.py` 的内容完全相同。
 
 ```sh
-wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.8/j.py
+wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.9/k.py
 ```
+
+## 一次生成对比两种 12+12 路径
+
+已缓存 T32 的双节点机器可直接在空闲时运行。两种路径共用线程、分片、量化权重和 KV 缓存，使用完整词表。只生成一条序列，不重放 token。
+
+```sh
+python3 k.py ab
+```
+
+前 4 个输出用于预热。随后每 4 个位置按 ABBA 或 BAAB 交替分配，A 使用上一版解码路径，B 使用分层同步、提前量化和私有 FFN 缓冲。每组两条路径的平均位置相同，但处理的 token 各不相同。
+
+- `MATCH` 比较各自 14 个位置的吞吐。看 `base_tps`、`new_tps`、整体倍率 `gain`、7 组倍率的中位数 `median` 和新版胜出组数 `wins`。若不足 32 个输出，只报 incomplete。
+- `BLOCK base/new` 和 `SYNC base/new` 分开列出耗时。提前量化的时间移到 `rest`，判断收益要看总时间。新版保留 `attn_path` 及随后的完整计时字段。
+- `ab` 的 `PLAIN` 和 `RATE` 含两条路径。要测全新路径的连续速度，单独使用下方的 `24`。
 
 ## 直接测 12+12 线程
 
 空闲的双 NUMA 服务器上，在之前运行过三位权重的目录中使用普通账号。保留原权重缓存。每个节点至少要有 12 个可用 CPU，节点 0 还要留出一个 CPU。该档需要显式选择，默认仍只查看环境。
 
 ```sh
-python3 j.py 24
+python3 k.py 24
 ```
 
-单次生成最多 32 个 token。使用 T32 主模型、非思考模板和完整词表，关闭草稿和历史候选。保持原有低优先级、超时、内存及压力检查。不会自动跑第二轮或启动额外的矩阵扫描。若需要分离线程数与算子变化的影响，可另选 `python3 j.py z16`，使用相同的新算子和 8+8 个 CPU。`--equal` 可改为两节点均分 FFN 和输出投影。
+单次生成最多 32 个 token。使用 T32 主模型、非思考模板和完整词表，关闭草稿和历史候选。保持原有低优先级、超时、内存及压力检查。不会自动跑第二轮或启动额外的矩阵扫描。`24` 全程启用新版路径。`python3 k.py z16` 保留上一版的 8+8 分组注意力，不启用 12+12 专用优化。`--equal` 可改为两节点均分 FFN 和输出投影。
 
 | 输出 | 含义 |
 |---|---|
-| `TEAM` | 本次线程数、新路径命中层数与总层数、每线程负责的查询头数。遇到不同布局会保留原计算路径 |
+| `TEAM` | 本次线程数、新路径命中层数与总层数、每线程负责的查询头数。`early` 和 `private` 为提前量化和私有 FFN 的命中次数。布局不匹配时保留原计算路径 |
 | `BLOCK` | 前四轮之后各组节点的线程平均耗时，单位毫秒/轮。FFN 含激活和下投影，注意力路径含 QKV、旋转位置编码、KV 写入、注意力和输出投影。head 为完整词表投影。rest 为其他图节点 |
 | `SYNC` | 已包含在 BLOCK 中的等待时间。kv_local 为同组等待 K、V 的时间，attn_global 为注意力路径中的全局屏障。ffn_work_A 和 B 为各节点 FFN 扣除屏障后的线程平均时间 |
 | `RATE` 和 `PLAIN` | 前四个输出之后的速度和全段解码速度。模型加载、预填充均另计 |
@@ -61,7 +75,7 @@ python3 j.py 24
 已跑通 8+8 线程和 T32 的机器可在空闲时运行一条命令。沿用 [v0.1.6 的 T32 文件](https://github.com/huanghaozi/nb43/releases/tag/v0.1.6)，不需要重新量化。若脚本位于原目录且权重缓存完好，只需下载新版可执行文件。
 
 ```sh
-python3 j.py x
+python3 k.py x
 ```
 
 只进行一次主模型解码，保留原提示模板、词表、采样和权重。最多输出 32 个 token。请记录 `PLAIN`、`RATE`、`DIGEST`、`PAGES` 和末尾两行。若没有生成满 32 个 token，跳过以下检查。
@@ -76,11 +90,11 @@ python3 j.py x
 
 | 命令 | 权重 | 行为 |
 |---|---|---|
-| `python3 j.py j` | G256 | 原版融合单步解码 |
-| `python3 j.py n` | G256 | 历史匹配后尝试两个位置共读权重，没有额外模型 |
-| `python3 j.py t` | T32 | 3 位矩阵和历史匹配。首次额外下载 1.38 GB，输出可能改变 |
-| `python3 j.py t --solo` | T32 | 原来的 3 位内核，关闭历史匹配 |
-| `python3 j.py x` | T32 | 预处理输入和 NEON 位插入，关闭历史匹配，结束后做小规模算子对照 |
+| `python3 k.py j` | G256 | 原版融合单步解码 |
+| `python3 k.py n` | G256 | 历史匹配后尝试两个位置共读权重，没有额外模型 |
+| `python3 k.py t` | T32 | 3 位矩阵和历史匹配。首次额外下载 1.38 GB，输出可能改变 |
+| `python3 k.py t --solo` | T32 | 原来的 3 位内核，关闭历史匹配 |
+| `python3 k.py x` | T32 | 预处理输入和 NEON 位插入，关闭历史匹配，结束后做小规模算子对照 |
 
 T32 需要原主模型和一个专用权重文件，使用独立文件名。已有主模型时建议再预留 2 GiB 磁盘。T32 分为 11 片，仅从 GitHub 下载，串行限速并校验，可用原命令续传。运行时直接读取 3 位权重进行解码，词表头仍用原模型。每个位置的逻辑权重读量从约 3.485 GB 降至 3.042 GB。实际耗时还受解包与点积成本影响，速度可能降低。保留 `j` 作为原精度对照。
 
@@ -102,7 +116,7 @@ T32 需要原主模型和一个专用权重文件，使用独立文件名。已�
 已经稳定运行过 8+8 线程的机器可以在空闲时运行一次。
 
 ```sh
-python3 j.py j
+python3 k.py j
 ```
 
 `j` 只加载主模型，使用 8+8 线程、NEON 索引点积、非思考模板，最多生成 32 个 token。它在解码阶段合并前馈计算、QKV 和部分残差加法。不扫描带宽，不运行草稿或近似筛选，不自动重跑。较大的投影将约 45% 至 46% 的输出行及相应权重安排在节点 0，其余安排在节点 1。小型 KV 投影和词表头保持对半分配。两节点速度相近或节点 0 更快时，偏移分界可能减速。
@@ -115,14 +129,14 @@ python3 j.py j
 | WORK 与 NUMA | 默认问题的 `pack1` 预计为 5632，`direct_b1` 为 9856。前者统计准备次数，后者统计实际矩阵计算次数 |
 | DIGEST | 生成 token ID 的摘要。比较同一输入和参数时，两边还应检查生成长度和结束标记 |
 
-若需要单独检验分片对速度的影响，可另选空闲时间运行 `python3 j.py j --equal`，保留融合且两侧各分一半。对照原始无融合、均分的 NEON 路径可用 `python3 j.py p16 --lane --b1 neon`。每条命令只运行一次。遇到 STOP 或 SSH 卡顿请先停止。
+若需要单独检验分片对速度的影响，可另选空闲时间运行 `python3 k.py j --equal`，保留融合且两侧各分一半。对照原始无融合、均分的 NEON 路径可用 `python3 k.py p16 --lane --b1 neon`。每条命令只运行一次。遇到 STOP 或 SSH 卡顿请先停止。
 
 ## 单次定位解码瓶颈
 
 在空闲时，已验证 8+8 线程可以正常运行的双节点服务器可执行以下命令。默认问题的上限是 32 个输出 token。用普通用户，无需 perf 或额外权限。
 
 ```sh
-python3 j.py m
+python3 k.py m
 ```
 
 `m` 固定用主模型、四字节布局和 NEON。只生成一条序列，无草稿、无第二份权重、无自动扫参。前四个位置单独报告。后 28 个位置以两个为一段交错分配给原路径 B、合并路径 J 和详细计时 T。三组平均位置一致，生成位置不同。各段都正常生成，所有位置都计入总解码速度。实验性的 J 只在 `m` 的指定位置生效。
@@ -144,7 +158,7 @@ python3 j.py m
 仅在已验证 8+8 线程能够正常运行、SVE2 向量长度为 128 位的双节点机器上选择 `k`。用普通用户运行，在服务器空闲时单独测一次。
 
 ```sh
-python3 j.py k
+python3 k.py k
 ```
 
 该命令只加载主模型一次，使用同一份权重缓冲区。Q4 权重每四个字节一组，按输出行交错放置。两种算子都用带索引的 SDOT，每个累加通道对应一个输出行。保留每 32 个激活值的独立缩放、原有浮点累加顺序和贪心选词。不加载草稿或预筛选矩阵，不更改 GGUF 文件。默认 `p16` 仍用旧布局。
@@ -157,10 +171,10 @@ python3 j.py k
 
 | 可选对照 | 作用 |
 |---|---|
-| `python3 j.py p16` | 旧布局，自动选择单位置算子 |
-| `python3 j.py p16 --lane` | 新布局，支持 128 位 SVE2 时使用 SVE2，其余回退 NEON |
-| `python3 j.py p16 --lane --b1 neon` | 新布局，固定使用 NEON |
-| `python3 j.py p8 --lane` | 同一种新布局，双节点 4+4 线程 |
+| `python3 k.py p16` | 旧布局，自动选择单位置算子 |
+| `python3 k.py p16 --lane` | 新布局，支持 128 位 SVE2 时使用 SVE2，其余回退 NEON |
+| `python3 k.py p16 --lane --b1 neon` | 新布局，固定使用 NEON |
+| `python3 k.py p8 --lane` | 同一种新布局，双节点 4+4 线程 |
 
 `--lane` 仅适用于主模型单独解码，与 `--b1 legacy` 不兼容。原有的无参数只读检查、CPU 与内存保护和上下文限制继续生效。
 
@@ -170,11 +184,11 @@ python3 j.py k
 
 | 命令 | 主模型解码和验证 |
 |---|---|
-| `python3 j.py p16` | 8+8 线程，主模型独立解码，使用分块激活量化 |
-| `python3 j.py f` | 等同 `16 --fast`，8+8 线程，DFlash2 近似验收，可能改变输出 |
-| `python3 j.py f --ref-head` | 仅将词表筛选恢复为原来的 8 个工作线程 |
-| `python3 j.py f --ref-prep` | 仅恢复原始激活量化及打包方法 |
-| `python3 j.py f --ref-prep --ref-head` | 同版程序中同时关闭两项算子改动 |
+| `python3 k.py p16` | 8+8 线程，主模型独立解码，使用分块激活量化 |
+| `python3 k.py f` | 等同 `16 --fast`，8+8 线程，DFlash2 近似验收，可能改变输出 |
+| `python3 k.py f --ref-head` | 仅将词表筛选恢复为原来的 8 个工作线程 |
+| `python3 k.py f --ref-prep` | 仅恢复原始激活量化及打包方法 |
+| `python3 k.py f --ref-prep --ref-head` | 同版程序中同时关闭两项算子改动 |
 
 自 v0.1.2 起，把适用的单位置和八位置激活按 256 个输入元素分块。八位置验证时，各线程各自完成整块的 Q8 量化与 I8MM 打包。在 16 线程的近似档，每两个线程共同处理原先一个词表分片。保留八个分片的阈值、采样方式与候选并集。权重与验收间距不变。程序不自动升档，不改系统设置。
 
@@ -187,12 +201,12 @@ python3 j.py k
 
 | 命令 | CPU 布局 | 双节点重排区的页面策略 |
 |---|---|---|
-| `python3 j.py p` | 2+2 | 请求使用基础页 |
-| `python3 j.py p --system-pages` | 2+2 | 遵循系统默认，保留分片 |
-| `python3 j.py a` | 单节点 4 | 遵循系统默认 |
-| `python3 j.py a8` | 单节点 8 | 遵循系统默认 |
-| `python3 j.py p8` | 4+4 | 请求使用基础页 |
-| `python3 j.py p16` | 8+8 | 请求使用基础页 |
+| `python3 k.py p` | 2+2 | 请求使用基础页 |
+| `python3 k.py p --system-pages` | 2+2 | 遵循系统默认，保留分片 |
+| `python3 k.py a` | 单节点 4 | 遵循系统默认 |
+| `python3 k.py a8` | 单节点 8 | 遵循系统默认 |
+| `python3 k.py p8` | 4+4 | 请求使用基础页 |
+| `python3 k.py p16` | 8+8 | 请求使用基础页 |
 
 本版在双节点模式下，只对新分配的 CPU 重排缓冲区内部整页调用 `madvise(MADV_NOHUGEPAGE)`，然后由两组 CPU 分别首次写入对应的权重分片。目的是让相邻分片有机会按基础页独立放置。没有修改宿主机透明大页设置、强制迁移或复制整份权重。系统不接受该提示时，保留原有的首次写入策略并记录错误码。使用 `--system-pages` 可隔离这一改动。比较不同 CPU 数量时请留意系统负载和短测试波动。
 
