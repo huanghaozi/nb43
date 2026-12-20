@@ -1,0 +1,88 @@
+// Included inside nbgroup. Specialized for the pinned single-position,
+// contiguous F16 cache graph. Check the complete region before any writes.
+extern "C" void nb_team_heads(const Params*,Tensor*);
+static bool cache_ok(Tensor *src,Tensor *view,Tensor *set,Tensor *read){
+    if(!view||view->op!=GGML_OP_VIEW||view->data!=src->data||!vec(view,1024)||
+       !active(set,GGML_OP_SET_ROWS)||set->src[0]!=view||!set->data||
+       set->type!=GGML_TYPE_F16||set->ne[0]!=1024||set->ne[1]<1||
+       ggml_nrows(set)!=set->ne[1]||!ggml_is_contiguous(set))return false;
+    auto idx=set->src[1];
+    return idx&&idx->data&&(idx->type==GGML_TYPE_I32||idx->type==GGML_TYPE_I64)&&
+           ggml_nelements(idx)>=1&&read&&read->type==GGML_TYPE_F16&&
+           read->data==set->data&&read->ne[0]==128&&read->ne[1]>=32&&
+           read->ne[1]<=set->ne[1]&&read->ne[1]%32==0&&read->ne[2]==8&&read->ne[3]==1&&
+           read->nb[0]==2&&read->nb[1]==set->nb[1]&&read->nb[2]==256;
+}
+static bool team_ok(Tensor **v,int left){
+    if(left<21||!active(v[18],GGML_OP_FLASH_ATTN_EXT)||v[0]->ne[1]!=1||
+       !vec(v[19],6144)||v[19]->op!=GGML_OP_RESHAPE||v[19]->src[0]!=v[18]||
+       v[19]->data!=v[18]->data||!matrix(v[20],v[19],6144,3072))return false;
+    for(int i=12;i<=17;i++)if(!ggml_op_is_empty(v[i]->op))return false;
+    Tensor *d=v[18],*q=d->src[0],*k=d->src[1],*val=d->src[2],*mask=d->src[3];
+    if(!q||q->data!=v[2]->data||q->type!=GGML_TYPE_F32||q->ne[0]!=128||q->ne[1]!=1||
+       q->ne[2]!=48||q->ne[3]!=1||q->nb[0]!=4||q->nb[2]!=512||
+       d->type!=GGML_TYPE_F32||!ggml_is_contiguous(d)||d->ne[0]!=128||d->ne[1]!=48||
+       ggml_nrows(d)!=48||d->src[4]||d->src[5]||d->src[6]||
+       !cache_ok(v[7],v[8],v[9],k)||!cache_ok(v[3],v[10],v[11],val)||
+       k->ne[1]!=val->ne[1]||!mask||!mask->data||mask->type!=GGML_TYPE_F16||
+       mask->ne[0]<k->ne[1]||mask->nb[0]!=2||mask->ne[1]<1||mask->ne[2]!=1||mask->ne[3]!=1||
+       v[2]->ne[1]!=48||v[7]->ne[1]!=8||!apart(v[9],v[11]))return false;
+    float par[3];memcpy(par,d->op_params,sizeof(par));
+    if(par[1]||par[2])return false;
+    for(auto src:{v[0],v[3],v[5],mask,v[2]->src[1],v[9]->src[1],v[11]->src[1]})
+        if(!apart(d,src)||!apart(v[9],src)||!apart(v[11],src))return false;
+    return apart(d,v[9])&&apart(d,v[11]);
+}
+static void write_head(Tensor *cache,int head){
+    const auto *idx=cache->src[1];
+    int64_t pos=idx->type==GGML_TYPE_I64?*(const int64_t*)idx->data:*(const int32_t*)idx->data;
+    if(pos<0||pos>=cache->ne[1])std::abort();
+    auto *dst=(char*)cache->data+pos*cache->nb[1]+256*head;
+    ggml_get_type_traits_cpu(GGML_TYPE_F16)->from_float(
+        (const float*)cache->src[0]->data+128*head,dst,128);
+}
+struct alignas(128) Signal {std::atomic<unsigned> seq{0};};
+static Signal ready[24];
+static void piece(Tensor *y,int row,int len){
+    const auto *w=(const t32::Panel*)y->src[0]->data+(row/8)*96;
+    tfast::dot(3072,len,w,main_in,(float*)y->data+row);
+    if(!row)n2::b1++;
+}
+static int kv_team(Params *p,Tensor **v,int left){
+    const int slot=n2::rank(p->ith,p->nth),team=p->nth/8,group=slot/team;
+    const int first=team*group,len=6144/p->nth;
+    // The mask, IDs and input are immutable. Members 0/1 own the entire
+    // K/V head respectively, sharing it only with their own local group.
+    Params own=*p;
+    own.ith=slot;
+    const unsigned epoch=ready[slot].seq.load(std::memory_order_relaxed)+1;
+    if(slot==first){
+        piece(v[5],128*group,128);
+        alignas(128) static float key_workspace[8*256];
+        Params kp=*p;kp.nth=8;kp.ith=group;kp.wdata=key_workspace;kp.wsize=sizeof(key_workspace);
+        ggml_compute_forward_rope(&kp,v[7]);
+        write_head(v[9],group);
+    }else if(slot==first+1){
+        piece(v[3],128*group,128);
+        write_head(v[11],group);
+    }
+    ready[slot].seq.store(epoch,std::memory_order_release);
+    piece(v[0],slot*len,len);
+    ggml_compute_forward_rope(&own,v[2]);
+    // No producer can enter a later epoch before the global O barrier.
+    const uint64_t before=nb_stage_now()==NB_TEAM_TRACE?nb_now():0;
+    for(int peer=first;peer<first+2;peer++)
+        while(ready[peer].seq.load(std::memory_order_acquire)!=epoch)asm volatile("yield");
+    if(before)nb_workers[p->ith].kv_wait+=nb_now()-before;
+    nb_team_heads(&own,v[18]);
+    // O uses a different input buffer. Peers may still be projecting Q.
+    pack(v[19],down, {slot*len,len},down_in);
+    ggml_barrier(p->threadpool);
+    const auto r=project(p,v[20],down);
+    const bool residual=left>21&&add_ok(v[20],v[21]);
+    if(residual)add(p,v[21],r);
+    if(!p->ith){
+        n2::qkv++;n2::grouped++;n2::prep1++;
+    }
+    return residual?21:20;
+}

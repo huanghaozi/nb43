@@ -12,7 +12,7 @@
 #include <cerrno>
 #include <atomic>
 namespace n2 {
-inline int cores[16], width, dual, nodes[2];
+inline int cores[24], width, dual, nodes[2];
 inline std::atomic<unsigned long> matrices{}, samples{}, local{}, b1{}, b8{};
 enum Region { WEIGHTS, SCALES, HEAD };
 struct Counts { unsigned long local=0, sampled=0; };
@@ -28,7 +28,8 @@ inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
 inline bool parallel_prep,paired_head,lane_weights,lane_trial,measure;
 inline bool tuned,skew;
 inline const char *three;
-inline bool reuse,fast3;
+inline bool reuse,fast3,team;
+inline std::atomic<unsigned> grouped{};
 inline const void *gate[22];
 inline unsigned gate_count;
 alignas(128) inline unsigned char gate_q[96*34];
@@ -38,6 +39,15 @@ inline std::atomic<unsigned> joins{},full_ffn{},qkv{},residual{};
 // The same cut governs first touch and computation. Preserve complete 8-row
 // tiles, complete Q8 blocks for SwiGLU, and equal work within each node.
 inline int cut(int m){
+    if(team){
+        // Equal head ownership. Keep the slightly faster node's share of
+        // FFN rows larger, with integral 32-value blocks at all boundaries.
+        if(m==6144)return 3072;
+        if(width==24&&skew){
+            if(m==10752)return 4992;
+            if(m==3072)return 1440;
+        }
+    }
     if(skew){
         if(m==10752)return 4864;
         if(m==3072)return 1408;
@@ -47,6 +57,13 @@ inline int cut(int m){
 }
 struct Rows { int start,len; };
 inline Rows rows(int slot,int nth,int m){
+    if(nth==24){
+        const int unit=m==10752?32:8;
+        const int half=cut(m),offset=slot<12?0:half;
+        const int blocks=(slot<12?half:m-half)/unit,j=slot%12;
+        const int l=blocks*j/12,h=blocks*(j+1)/12;
+        return {offset+l*unit,(h-l)*unit};
+    }
     if(!skew||nth!=16)return {slot*(m/nth),m/nth};
     int mid=cut(m),size=slot<8 ? mid/8 : (m-mid)/8;
     return {(slot<8?0:mid)+(slot%8)*size,size};
@@ -58,7 +75,7 @@ inline std::atomic<bool> lane_neon{};
 inline std::atomic<unsigned> lane_fallback{};
 inline int rank(int ith,int nth){return (ith+nth-1)%nth;}
 inline bool configure(int n){
-    if(n!=2&&n!=4&&n!=8&&n!=16)return false;
+    if(n!=2&&n!=4&&n!=8&&n!=16&&n!=24)return false;
     cpu_set_t cp;
     if(sched_getaffinity(0,sizeof(cp),&cp))return false;
     for(int i=0;i<CPU_SETSIZE;i++)if(CPU_ISSET(i,&cp)){
@@ -78,9 +95,12 @@ inline bool configure(int n){
     three=getenv("NB_T32");
     reuse=getenv("NB_REUSE")!=nullptr;
     fast3=getenv("NB_FAST3")!=nullptr;
+    team=getenv("NB_TEAM")!=nullptr;
+    if(team&&(!fast3||!tuned||!dual||(width!=16&&width!=24)))return false;
+    if(width==24&&!team)return false;
     if(fast3&&(!three||reuse))return false;
     if((three||reuse) && !tuned)return false;
-    if((measure||tuned) && (!lane_weights||!dual||width!=16||!parallel_prep))return false;
+    if((measure||tuned) && (!lane_weights||!dual||(width!=16&&!team)||!parallel_prep))return false;
     if(tuned && (measure||strcmp(getenv("NB_LANE"),"fixed")||getenv("NB_FLAT_ASSERT")))return false;
     lane_trial=lane_weights&&!strcmp(getenv("NB_LANE"),"trial");
     if(lane_weights&&(!getenv("NB_PLAIN")||!getenv("NB_FLAT")))return false;

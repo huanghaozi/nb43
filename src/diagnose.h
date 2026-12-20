@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <arm_neon.h>
 
-extern "C" { struct nb_worker nb_workers[16]; }
+extern "C" { struct nb_worker nb_workers[24]; }
 namespace nbdiag {
 enum Kind {Cold,Base,Pair,Trace};
 static constexpr Kind pattern[]={Base,Pair,Trace,Trace,Pair,Base,Trace,Trace,Base,Pair,Trace,Trace,Pair,Base};

@@ -259,21 +259,22 @@ static void packed_fa(const ggml_compute_params* p,ggml_tensor* d,float scale) {
 }
 // One KV group has exactly six Q heads. Decode each key only once.
 // Pair two keys and accumulate twelve dot products together.
-static void six_head(const ggml_compute_params* p,ggml_tensor* d,float scale){
+template<int H> static void grouped_heads(const ggml_compute_params* p,ggml_tensor* d,float scale){
     auto *q=d->src[0],*k=d->src[1],*v=d->src[2],*m=d->src[3];
     const int nk=k->ne[1];
-    for(int g=p->ith;g<8;g+=p->nth){
-        alignas(64) F16 Q[6][128];
-        alignas(64) float O[6][128]={};
+    for(int block=p->ith;block<48/H;block+=p->nth){
+        int g=block/(6/H);
+        alignas(64) F16 Q[H][128];
+        alignas(64) float O[H][128]={};
         static thread_local std::vector<float> scores;
         static thread_local std::vector<F16> weights;
-        if(scores.size()<6u*nk){scores.resize(6u*nk);weights.resize(6u*nk);}
-        F16 *P[6];float *S[6];
-        for(int r=0;r<6;r++){P[r]=weights.data()+r*nk;S[r]=scores.data()+r*nk;}
+        if(scores.size()<unsigned(H)*nk){scores.resize(unsigned(H)*nk);weights.resize(unsigned(H)*nk);}
+        F16 *P[H];float *S[H];
+        for(int r=0;r<H;r++){P[r]=weights.data()+r*nk;S[r]=scores.data()+r*nk;}
         const F16 *mask=(const F16*)m->data;
         const auto keys=(char*)k->data+g*k->nb[2],vals=(char*)v->data+g*v->nb[2];
-        for(int a=0;a<6;a++){
-            auto src=(float*)((char*)q->data+(6*g+a)*q->nb[2]);
+        for(int a=0;a<H;a++){
+            auto src=(float*)((char*)q->data+(H*block+a)*q->nb[2]);
             for(int j=0;j<128;j+=8) vst1q_f16(Q[a]+j,vcombine_f16(vcvt_f16_f32(vld1q_f32(src+j)),vcvt_f16_f32(vld1q_f32(src+j+4))));
         }
         int n=nk;
@@ -283,40 +284,40 @@ static void six_head(const ggml_compute_params* p,ggml_tensor* d,float scale){
             if(!empty)break;
             n-=32;
         }
-        float32x4_t mx[6];
+        float32x4_t mx[H];
         for(auto &z:mx)z=vdupq_n_f32(-INFINITY);
         for(int j=0;j<n;j+=4){
-            float32x2_t r[6][2];
+            float32x2_t r[H][2];
             #pragma clang loop unroll(disable)
             for(int b=0;b<2;b++){
-                float16x8_t lo[6]={},hi[6]={};
+                float16x8_t lo[H]={},hi[H]={};
                 alignas(64) F16 k0[128],k1[128];
                 un128(k->type,keys+(j+b*2)*k->nb[1],k0);
                 un128(k->type,keys+(j+b*2+1)*k->nb[1],k1);
                 for(int z=0;z<128;z+=8){
                     auto x=vld1q_f16(k0+z),y=vld1q_f16(k1+z);
                     #pragma clang loop unroll(full)
-                    for(int a=0;a<6;a++){
+                    for(int a=0;a<H;a++){
                         auto h=vld1q_f16(Q[a]+z);
                         lo[a]=vfmaq_f16(lo[a],x,h);hi[a]=vfmaq_f16(hi[a],y,h);
                     }
                 }
                 #pragma clang loop unroll(full)
-                for(int a=0;a<6;a++){
+                for(int a=0;a<H;a++){
                     auto s=vpaddq_f16(lo[a],hi[a]);
                     auto z=vcvt_f32_f16(vpadd_f16(vget_low_f16(s),vget_high_f16(s)));
                     r[a][b]=vpadd_f32(vget_low_f32(z),vget_high_f32(z));
                 }
             }
             auto add=vcvt_f32_f16(vld1_f16(mask+j));
-            for(int a=0;a<6;a++){
+            for(int a=0;a<H;a++){
                 auto w=vfmaq_n_f32(add,vcombine_f32(r[a][0],r[a][1]),scale);
                 mx[a]=vmaxq_f32(mx[a],w);
                 vst1q_f32(S[a]+j,w);
             }
         }
-        float inv[6];
-        for(int a=0;a<6;a++){
+        float inv[H];
+        for(int a=0;a<H;a++){
             auto peak=vdupq_n_f32(vmaxvq_f32(mx[a])),sum=vdupq_n_f32(0);
             for(int j=0;j<n;j+=8){
                 auto x=exp4(vsubq_f32(vld1q_f32(S[a]+j),peak)),y=exp4(vsubq_f32(vld1q_f32(S[a]+j+4),peak));
@@ -326,30 +327,37 @@ static void six_head(const ggml_compute_params* p,ggml_tensor* d,float scale){
             inv[a]=1.f/vaddvq_f32(sum);
         }
         for(int u=0;u<n;u+=32)for(int z=0;z<128;z+=32){
-            float16x8_t acc[6][4]={};
+            float16x8_t acc[H][4]={};
             #pragma clang loop unroll(disable)
             for(int j=u;j<u+32;j++){
                 alignas(64) F16 src[32];un32(v->type,vals+j*v->nb[1],z,src);
                 auto v0=vld1q_f16(src),v1=vld1q_f16(src+8),v2=vld1q_f16(src+16),v3=vld1q_f16(src+24);
                 #pragma clang loop unroll(full)
-                for(int a=0;a<6;a++){
+                for(int a=0;a<H;a++){
                     auto w=P[a][j];
                     acc[a][0]=vfmaq_n_f16(acc[a][0],v0,w); acc[a][1]=vfmaq_n_f16(acc[a][1],v1,w);
                     acc[a][2]=vfmaq_n_f16(acc[a][2],v2,w); acc[a][3]=vfmaq_n_f16(acc[a][3],v3,w);
                 }
             }
-            for(int a=0;a<6;a++)for(int b=0;b<4;b++){
+            for(int a=0;a<H;a++)for(int b=0;b<4;b++){
                 float *dst=O[a]+z+8*b;
                 auto val=acc[a][b];
                 vst1q_f32(dst,vaddq_f32(vld1q_f32(dst),vcvt_f32_f16(vget_low_f16(val))));
                 vst1q_f32(dst+4,vaddq_f32(vld1q_f32(dst+4),vcvt_high_f32_f16(val)));
             }
         }
-        for(int a=0;a<6;a++){
-            auto dst=(float*)((char*)d->data+(g*6+a)*d->nb[1]);
+        for(int a=0;a<H;a++){
+            auto dst=(float*)((char*)d->data+(H*block+a)*d->nb[1]);
             for(int z=0;z<128;z+=4)vst1q_f32(dst+z,vmulq_n_f32(vld1q_f32(O[a]+z),inv[a]));
         }
     }
+}
+// Each member of a KV team owns a disjoint contiguous set of queries.
+extern "C" void nb_team_heads(const ggml_compute_params* p,ggml_tensor* d){
+    float scale;
+    memcpy(&scale,d->op_params,sizeof(scale));
+    if(p->nth==24)grouped_heads<2>(p,d,scale);
+    else grouped_heads<3>(p,d,scale);
 }
 static bool arm_fa(const ggml_compute_params* p, ggml_tensor* d){
     const auto *q=d->src[0],*k=d->src[1],*v=d->src[2],*m=d->src[3];
@@ -366,7 +374,7 @@ static bool arm_fa(const ggml_compute_params* p, ggml_tensor* d){
     if(newop&&d8::changed(k,p->ith))std::abort();
     if(nq==1){
         static const bool banner=[](){fprintf(stderr,"NB_KV_SIX active\n");return true;}();
-        six_head(p,d,par[0]);return true;
+        grouped_heads<6>(p,d,par[0]);return true;
     }
     if(nq>=8 && nq%4==0 && nk<=32768){
         static const bool banner=[](){fprintf(stderr,"NB_KV_PREFILL active\n");return true;}();

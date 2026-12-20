@@ -4,6 +4,7 @@
 #include "diagnose.h"
 #include "lookup.h"
 #include "t32_check.h"
+#include "team_time.h"
 static ggml_threadpool_t attach_pool(llama_context *ctx,llama_context *draft) {
     auto cfg=ggml_threadpool_params_default(n2::width);
     cfg.strict_cpu=true;
@@ -57,6 +58,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     while(done<limit&&!eos){
         if(n2::lane_trial && done%4==0)n2::lane_neon.store(order[done/4]!=0);
         if(n2::measure)profile.begin(done);
+        if(n2::team&&done==4)nbdiag::mode.store(NB_TEAM_TRACE);
         const int pos=int(ids.size())-1+done;
         const int64_t tick=n2::reuse?ggml_time_us():0;
         int guess=-1;
@@ -148,6 +150,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     llama_detach_threadpool(ctx);
     ggml_threadpool_free(pool);
     if(n2::measure&&done==32)nbdiag::scan();
-    if(n2::fast3&&done==32&&!tcheck::report())return 28;
+    if(n2::team)nbteam::report(rounds);
+    if(n2::fast3&&!n2::team&&done==32&&!tcheck::report())return 28;
     return 0;
 }

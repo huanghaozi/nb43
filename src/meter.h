@@ -3,13 +3,13 @@
 #include <stdint.h>
 #include <time.h>
 enum nb_part { NB_UP,NB_DOWN,NB_QO,NB_KV,NB_HEAD,NB_ATTN,NB_OTHER,NB_PARTS };
-enum nb_stage { NB_OFF, NB_TRACE, NB_JOIN, NB_TUNE };
+enum nb_stage { NB_OFF, NB_TRACE, NB_JOIN, NB_TUNE, NB_TEAM_TRACE };
 struct nb_times { uint64_t total,outer,inner,calls; };
-struct __attribute__((aligned(128))) nb_worker { struct nb_times part[NB_PARTS]; };
+struct __attribute__((aligned(128))) nb_worker { struct nb_times part[NB_PARTS]; uint64_t kv_wait; };
 #ifdef __cplusplus
 extern "C" {
 #endif
-extern struct nb_worker nb_workers[16];
+extern struct nb_worker nb_workers[24];
 int nb_stage_now(void);
 struct ggml_compute_params;
 struct ggml_tensor;

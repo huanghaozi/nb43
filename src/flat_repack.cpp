@@ -4643,7 +4643,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
 
         if constexpr (std::is_same_v<BLOC_TYPE, block_q4_0> && INTER_SIZE==8 && NB_COLS==4){
             if(nbflat::contains(src0->data)){
-                GGML_ASSERT(ne02==1 && ne12==1 && i11==0 && src1_end==ne11 && params->nth>=2 && params->nth<=16);
+                GGML_ASSERT(ne02==1 && ne12==1 && i11==0 && src1_end==ne11 && params->nth>=2 && params->nth<=24);
                 nbflat::dot(ne00,ne01,src0_start,ncols,src0_ptr,(float*)dst_ptr+src0_start,
                             nb1/nb0,src1_ptr,nrows,src1_col_stride);
                 return;
@@ -4711,7 +4711,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
             static const bool assert_flat=getenv("NB_FLAT_ASSERT")!=nullptr;
             if(n2::parallel_prep && nth>=4 && ((ne11==8&&!n2::three)||ne11==1) &&
                ne02==1 && ne12==1 && ne00==ne10 && nb10==sizeof(float) &&
-               nb11==size_t(ne10)*sizeof(float) && ne01%(8*nth)==0 &&
+               nb11==size_t(ne10)*sizeof(float) && (ne01%(8*nth)==0 || (n2::team&&nth==24&&ne01%16==0)) &&
                ne01/nth>=32 && nbflat::contains(src0->data) && !assert_flat){
                 const int n=int(ne00);
                 const auto x=(const float*)src1->data;
@@ -4765,7 +4765,7 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         // Fixed, contiguous output slices match the two first-touch regions.
         // The quantizers must both finish before B8 reads the packed panel.
         if constexpr (std::is_same_v<BLOC_TYPE, block_q4_0> && INTER_SIZE==8 && NB_COLS==4){
-            if (ne02==1 && ne12==1 && ne01%(8*nth)==0 && ne01/nth>=32 &&
+            if (ne02==1 && ne12==1 && (ne01%(8*nth)==0 || (n2::team&&nth==24&&ne01%16==0)) && ne01/nth>=32 &&
                 (nbflat::contains(src0->data)||ne01==166144)){
                 ggml_barrier(params->threadpool);
                 const int slot=n2::rank(ith,nth);

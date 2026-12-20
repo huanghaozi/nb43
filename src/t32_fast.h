@@ -9,9 +9,9 @@ struct alignas(128) Input {
 };
 // Disjoint Q8_0 blocks written by the existing quantization workers.
 // Fold the same exact power of two into dx before reusing it across rows.
-static inline void prepare(Input& a,const void *q,int start,int len){
+static inline void prepare(Input& a,const void *q,int start,int len,int base=0){
     for(int k=start/32;k<(start+len)/32;k++){
-        auto p=(const int8_t*)q+34*k;
+        auto p=(const int8_t*)q+34*(k-base);
         __fp16 h;
         memcpy(&h,p,2);
         a.d[k]=(float)h*(1.f/32);

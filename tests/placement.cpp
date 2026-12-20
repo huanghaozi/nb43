@@ -59,6 +59,23 @@ int main(){
         assert(n2::cut(6144)==(bias?2816:3072));
         assert(n2::cut(166144)==83072);
     }
+    n2::team=true;
+    for(int n:{16,24})for(bool bias:{false,true}){
+        n2::width=n;n2::skew=bias;
+        for(int m:{1024,3072,6144,10752,166144}){
+            int next=0;
+            for(int i=0;i<n;i++){
+                const auto r=n2::rows(i,n,m);
+                assert(r.start==next && r.len>=32 && r.len%8==0);
+                if(i==n/2)assert(next==n2::cut(m));
+                if(m==10752)assert(r.len%32==0&&r.len<=768);
+                if(m==6144)assert(r.len==6144/n&&r.start/768==i/(n/8));
+                next+=r.len;
+            }
+            assert(next==m);
+        }
+    }
+    n2::team=false;
     n2::skew=false;
     cpu_set_t saved;
     assert(!sched_getaffinity(0,sizeof(saved),&saved));

@@ -23,11 +23,11 @@ void ggml_barrier(struct ggml_threadpool * tp) {
 }
 """ + source[at:]
 loop = "    for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort,"
-replace(loop, """    const int nb_mode = params.nth == 16 ? nb_stage_now() : NB_OFF;
+replace(loop, """    const int nb_mode = (params.nth == 16 || params.nth == 24) ? nb_stage_now() : NB_OFF;
 """ + loop)
 replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);",
         """        uint64_t begin = 0;
-        if (nb_mode == NB_TRACE) {
+        if (nb_mode == NB_TRACE || nb_mode == NB_TEAM_TRACE) {
             nb_current = &nb_workers[state->ith].part[nb_class(node)];
             begin = nb_now();
         }
@@ -36,7 +36,7 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
             node_n+1 < cgraph->n_nodes && !cplan->abort_callback) {
             n_fused = nb_join_ffn(&params,node,cgraph->nodes[node_n+1]);
         }
-        if (nb_mode == NB_TUNE && !params.use_ref && node->op == GGML_OP_MUL_MAT &&
+        if ((nb_mode == NB_TUNE || nb_mode == NB_TEAM_TRACE) && !params.use_ref && node->op == GGML_OP_MUL_MAT &&
             !cplan->abort_callback) {
             n_fused = nb_decode_group(&params,cgraph->nodes+node_n,cgraph->n_nodes-node_n);
         }

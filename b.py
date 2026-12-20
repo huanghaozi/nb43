@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.7"
+VERSION = "v0.1.8"
 T32_RELEASE = "v0.1.6"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
@@ -233,7 +233,7 @@ EXTRA = {
 FILES, PARTS = MANIFEST["files"], MANIFEST["parts"]
 FILES.update(EXTRA["files"])
 PARTS.update(EXTRA["parts"])
-FILES[BIN] = dict(bytes=9050880, sha256="d549233aa0f05dc3a048539b7e1c2eb611c11db9e9b0cedab837bd2dea91d75e", parts=["nb43"])
+FILES[BIN] = dict(bytes=9062624, sha256="1ad8df9af00e247b323dccfa9c8a021ecfefe5d84123e0a4b85fca284096822a", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -599,7 +599,7 @@ def monitor(command, env, mask, timeout, paths, before):
     print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
             "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ", "LANE ", "PAIR ",
-            "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "HOT ", "STREAM ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
+            "TEAM ", "BLOCK ", "SYNC ", "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "HOT ", "STREAM ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
     metrics = [re.sub(r"path=.*? n=", "n=", x) for x in lines if x.startswith(keep)]
     print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
@@ -617,7 +617,9 @@ def guard(paths, n):
 
 PLAIN_MODES = {"p": (4, False), "a": (4, True), "p8": (8, False),
                "a8": (8, True), "p16": (16, False), "k": (16, False), "m": (16, False), "j": (16, False),
-               "t": (16, False), "n": (16, False), "x": (16, False)}
+               "t": (16, False), "n": (16, False), "x": (16, False),
+               "z16": (16, False), "24": (24, False)}
+TEAMS = ("z16", "24")
 
 
 def expand_shortcut(args):
@@ -627,7 +629,7 @@ def expand_shortcut(args):
 
 
 def configuration(args):
-    require(not getattr(args, "equal", False) or args.mode in ("j","n","t","x"), "--equal applies to j, n, t and x")
+    require(not getattr(args, "equal", False) or args.mode in ("j","n","t","x",*TEAMS), "--equal applies to j, n, t, x, z16 and 24")
     require(not getattr(args, "solo", False) or args.mode == "t", "--solo applies to t only")
     if args.mode in PLAIN_MODES:
         n, single = PLAIN_MODES[args.mode]
@@ -641,10 +643,10 @@ def configuration(args):
 
 
 def lane_mode(args, plain, features):
-    if args.mode in ("m","j","n","t","x"):
+    if args.mode in ("m","j","n","t","x",*TEAMS):
         require(plain and args.b1 in ("auto", "neon") and args.n == 32
                 and not args.ref_prep and not args.ref_head,
-                "m, j, n, t and x require a 32-token limit, plain NEON and default preparation")
+                "m, j, n, t, x, z16 and 24 require a 32-token limit, plain NEON and default preparation")
         return "fixed"
     if args.mode == "k":
         require(plain and args.b1 == "auto" and args.n == 32 and "sve2" in features,
@@ -692,7 +694,7 @@ def run(args):
     smoke = args.mode == "s"
     n, single, plain = configuration(args)
     lane = lane_mode(args, plain, features)
-    if args.mode in ("m","j","n","t","x"):
+    if args.mode in ("m","j","n","t","x",*TEAMS):
         args.b1 = "neon"
     if args.mode == "m":
         print("PROFILE 4 initial + 8 base + 8 joined + 12 traced, then one FFN read pass", flush=True)
@@ -714,11 +716,13 @@ def run(args):
     print("cpu", ",".join(map(str, mask)), "ctx", ctx, "max", limit,
           "plain" if plain else ("approx gap5" if args.fast else "DFlash2 gap0"),
           "B1", args.b1, "SVE2", "sve2" in features, "lane", lane or "off", flush=True)
-    if args.mode in ("t","x"):
+    if args.mode in ("t","x",*TEAMS):
         print("T32 experimental 3-bit weights, output may change. First use downloads 1.38 GB extra.", flush=True)
     if args.mode == "x":
         print("FAST3 B1, no lookup. Post-run STREAM and HOT checks excluded from decode.", flush=True)
-    for key in [BIN, MAIN] + ([T32] if args.mode in ("t","x") else []) + ([] if plain else [DRAFT]) + ([COARSE] if args.fast else []):
+    if args.mode in TEAMS:
+        print("TEAM", n//2, "+", n//2, "T32 CPU only, no draft or lookup. One decode, no follow-up sweeps.", flush=True)
+    for key in [BIN, MAIN] + ([T32] if args.mode in ("t","x",*TEAMS) else []) + ([] if plain else [DRAFT]) + ([COARSE] if args.fast else []):
         install(key, args.hf)
     timeout = 45 if smoke else (120 if ctx <= 2048 else 180)
     with tempfile.NamedTemporaryFile(dir=HOME) as f:
@@ -730,12 +734,14 @@ def run(args):
         env.update(placement_env(dual, args.system_pages))
         if args.mode == "m":
             env["NB_METER"] = "1"
-        if args.mode in ("j","n","t","x"):
+        if args.mode in ("j","n","t","x",*TEAMS):
             env["NB_TUNE"] = "1"
-            if args.mode in ("t","x"):
+            if args.mode in ("t","x",*TEAMS):
                 env["NB_T32"] = str(HOME / T32)
-            if args.mode == "x":
+            if args.mode in ("x", *TEAMS):
                 env["NB_FAST3"] = "1"
+            if args.mode in TEAMS:
+                env["NB_TEAM"] = "1"
             if args.mode == "n" or (args.mode=="t" and not args.solo):
                 env["NB_REUSE"] = "1"
             if args.equal:
@@ -772,9 +778,9 @@ def interrupted(sig, frame):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16","f",*PLAIN_MODES],
-                   help="f is 16 --fast, k compares NEON/SVE2, m profiles decode, j fused G256, n adds lookup, t uses T32 and lookup, x runs fast T32 with post-run checks")
+                   help="f is 16 --fast, k compares NEON/SVE2, m profiles decode, j fused G256, n adds lookup, t uses T32 and lookup, x runs fast T32 with checks, 24 and z16 run T32 with KV teams")
     p.add_argument("--solo", action="store_true", help="t only, disable history proposals")
-    p.add_argument("--equal", action="store_true", help="j/n/t/x, keep 50:50 row and page placement")
+    p.add_argument("--equal", action="store_true", help="j/n/t/x/z16/24, keep 50:50 row and page placement")
     p.add_argument("--system-pages", action="store_true", help="retain the system THP policy on dual-node repack buffers")
     p.add_argument("--hf", action="store_true", help="fetch whole weights from Hugging Face")
     p.add_argument("--single", action="store_true", help="place all workers on node 0")

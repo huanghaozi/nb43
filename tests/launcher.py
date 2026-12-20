@@ -34,6 +34,22 @@ class Test(unittest.TestCase):
             else:
                 self.assertEqual(b.configuration(a), (16,False,True))
 
+    def test_kv_teams(self):
+        for mode,n in [("24",24),("z16",16)]:
+            a = SimpleNamespace(mode=mode, plain=False, single=False, fast=False,
+                                lane=False, b1="auto", n=32, ref_prep=False, ref_head=False)
+            self.assertEqual(b.configuration(a), (n,False,True))
+            self.assertEqual(b.lane_mode(a,True,set()),"fixed")
+            mask, dual = b.choose(n,False,set(range(32)),set(range(16)),set(range(16,32)))
+            self.assertTrue(dual)
+            self.assertEqual(mask,list(range(1,n//2+1))+list(range(16,16+n//2)))
+            for option in ("fast","single","solo"):
+                with self.assertRaises(RuntimeError):
+                    b.configuration(SimpleNamespace(**{**vars(a),option:True}))
+            a.n = 64
+            with self.assertRaises(RuntimeError):
+                b.lane_mode(a,True,set())
+
     def test_t32_release(self):
         with tempfile.TemporaryDirectory() as path:
             d = Path(path)
