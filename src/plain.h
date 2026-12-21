@@ -7,6 +7,7 @@
 #include "team_time.h"
 #include "relay_probe.h"
 #include "mtp.h"
+#include "outcome.h"
 namespace n2 {
 struct alignas(128) Winner { float value; int id; };
 static Winner best[24];
@@ -61,6 +62,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     }
     mtp::Head future;
     mtp::Stats stats;
+    outcome::Trace costs;
     int committed_row=-1;
     if(n2::mtp&&!future.load())return 30;
     auto pool=attach_pool(ctx,nullptr);
@@ -185,7 +187,10 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         if(guess>=0){pair_us+=ggml_time_us()-tick;pair_out+=done-before;}
         if(n2::mtp&&before>=4){
             const int64_t finish=ggml_time_us();
-            if(guess>=0)stats.verified(finish-tick,done-before,hits!=old_hits,eos);
+            if(guess>=0){
+                stats.verified(finish-tick,done-before,hits!=old_hits,eos);
+                if(n2::native_pair)costs.record(finish-tick,hits!=old_hits,eos);
+            }
             else if(!eos&&(!n2::continuous||before<10)){stats.singles++;stats.single+=finish-model_begin;}
         }
     }
@@ -199,6 +204,12 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
              n2::three?"T32":"G256",n2::three?n2::low_bytes.load()*2.e-6:3198.07488);
         if(n2::mtp){
             stats.report(hits,n2::both.load()-initial_pairs,future.gate);
+            if(n2::native_pair){
+                fprintf(stderr,"NATIVE weights=%u/154 mv=%u/%d mm=%u/%d\n",
+                    n2::native_count.load(),n2::native_mv.load(),308*(rounds-tries),
+                    n2::native_mm.load(),308*tries);
+                costs.report();
+            }
         }else if(n2::reuse){
             const auto shared=n2::both.load()-initial_pairs;
             // A conservative logical budget counts both vocabulary scans.

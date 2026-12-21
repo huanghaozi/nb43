@@ -32,6 +32,10 @@ static bool convert(ggml_tensor *t,const void *data,size_t sz){
         if(resident>sz)std::abort();
         n2::touch(t->data,resident,n2::WEIGHTS,m);
         reader.read(t->name,n,m,t->data);
+        if(n2::native_pair){
+            t32::zip_weights((t32::Panel*)t->data,resident/sizeof(t32::Panel));
+            n2::native_count++;
+        }
         n2::low_count++;
         n2::low_bytes+=resident;
     }else{
@@ -112,8 +116,8 @@ static void dot(int n,int m,int first,int len,const void *base,float *out,int bs
     if(first%8||len%8||len<32||first+len>m||n>10752||nr<1)std::abort();
     if(n2::three&&nr<=2){
         const auto *start=(const t32::Panel*)base+(first/8)*(n/32);
-        if(nr==1)t32::dot<1>(n,len,start,q,pitch,out,bs);
-        else t32::dot<2>(n,len,start,q,pitch,out,bs);
+        if(nr==1)t32::dot<1>(n,len,start,q,pitch,out,bs,n2::native_pair);
+        else t32::dot<2>(n,len,start,q,pitch,out,bs,n2::native_pair);
         if(first==0){if(nr==2)n2::both++;else n2::b1++;}
         return;
     }
@@ -166,7 +170,7 @@ static void dot(int n,int m,int first,int len,const void *base,float *out,int bs
         int nc=std::min(16,len-c);
         for(int j=0;j<nc;j+=8){
             int off=(c+j)/8*(n/256);
-            if(n2::three)t32::expand(n,(const t32::Panel*)base+((first+c+j)/8)*(n/32),scratch+j*(n/32)*18);
+            if(n2::three)t32::expand(n,(const t32::Panel*)base+((first+c+j)/8)*(n/32),scratch+j*(n/32)*18,n2::native_pair);
             else expand(n,w+off,d+off,scratch+j*(n/32)*18,n2::lane_weights);
         }
         if(test&&c==0){

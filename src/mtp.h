@@ -42,14 +42,16 @@ struct Head {
     std::vector<int> ids,lookup;
     float gate=0;
     int H=192;
+    bool residual=false;
     bool load(){
         auto *file=fopen(getenv("NB_MTP"),"rb");
         if(!file)return false;
         char magic[8];uint32_t h[3];
         ids.resize(V);lookup.assign(N,V);
         H=n2::continuous?384:192;
-        w.resize(D*H+H+(V+1)*H*2+(V+1));
-        bool ok=fread(magic,1,8,file)==8&&!memcmp(magic,"NB43MTP",8)&&
+        residual=n2::native_pair;
+        w.resize(D*H+H+(V+1)*H*2+(V+1)+(residual?H*H+H:0));
+        bool ok=fread(magic,1,8,file)==8&&!memcmp(magic,residual?"NB43MT3":"NB43MTP",8)&&
             fread(h,4,3,file)==3&&h[0]==D&&h[1]==uint32_t(H)&&h[2]==V&&
             fread(&gate,4,1,file)==1&&gate>0&&gate<100&&
             fread(ids.data(),4,V,file)==V&&fread(w.data(),2,w.size(),file)==w.size()&&
@@ -66,8 +68,22 @@ struct Head {
         if(row<0||row>=state.cols||id<0||id>=N)return -1;
         alignas(128) float z[384];
         const __fp16 *a=w.data(),*bias=a+H*D,*emb=bias+H,*out=emb+(V+1)*H,*b=out+(V+1)*H;
-        for(int i=0;i<H;i++)
-            z[i]=std::max(0.f,dot(a+i*D,state.row[row],D)+float(bias[i])+float(emb[lookup[id]*H+i]));
+        const auto *token=emb+lookup[id]*H;
+        if(residual){
+            // Normalize the previous final state projection and the token
+            // projection separately. The MLP only proposes, never commits.
+            alignas(128) float u[384];
+            float su=0,se=0;
+            for(int i=0;i<H;i++){
+                u[i]=dot(a+i*D,state.row[row],D)+float(bias[i]);
+                su+=u[i]*u[i];se+=float(token[i])*float(token[i]);
+            }
+            const float ru=1.f/std::sqrt(su/H+0x1p-23f),re=1.f/std::sqrt(se/H+0x1p-23f);
+            for(int i=0;i<H;i++)u[i]=u[i]*ru+float(token[i])*re;
+            const auto *ff=b+V+1,*fb=ff+H*H;
+            for(int i=0;i<H;i++)z[i]=u[i]+std::max(0.f,dot(ff+i*H,u,H)+float(fb[i]));
+        }else for(int i=0;i<H;i++)
+            z[i]=std::max(0.f,dot(a+i*D,state.row[row],D)+float(bias[i])+float(token[i]));
         int winner=-1;
         float first=-INFINITY,second=-INFINITY;
         for(int i=0;i<V;i++){

@@ -81,12 +81,18 @@ static void piece(Tensor *y,int row,int len,bool stream){
     const auto *w=(const t32::Panel*)y->src[0]->data+(row/8)*96;
     if(y->ne[1]==2){
         float *dst=(float*)y->data+row;
-        if(n2::continuous)tpair::packed(3072,len,w,main_in,main_second,dst,dst+y->ne[0],main_zip);
+        if(n2::native_pair){
+            tpair::packed<true>(3072,len,w,main_in,main_second,dst,dst+y->ne[0],main_zip);
+            if(!row)n2::native_mm++;
+        }else if(n2::continuous)tpair::packed(3072,len,w,main_in,main_second,dst,dst+y->ne[0],main_zip);
         else tpair::mm(3072,len,w,main_in,main_second,dst,dst+y->ne[0]);
         if(!row)n2::both++;
         return;
     }
-    if(stream)tstream::dot<3072>(len,w,main_in,(float*)y->data+row);
+    if(n2::native_pair){
+        tpair::single(3072,len,w,main_in,(float*)y->data+row);
+        if(!row)n2::native_mv++;
+    }else if(stream)tstream::dot<3072>(len,w,main_in,(float*)y->data+row);
     else tfast::dot(3072,len,w,main_in,(float*)y->data+row);
     if(!row)n2::b1++;
 }

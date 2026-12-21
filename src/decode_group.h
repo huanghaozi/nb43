@@ -131,11 +131,17 @@ static n2::Rows project(Params *p,Tensor *y,const void *q){
         if(y->ne[1]==2){
             const bool main=q==p->wdata;
             auto &y2=main?main_second:down_second;
-            if(n2::continuous)tpair::packed(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
+            if(n2::native_pair){
+                tpair::packed<true>(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
+                if(!r.start)n2::native_mm++;
+            }else if(n2::continuous)tpair::packed(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
             else tpair::mm(n,r.len,w,x,y2,out,out+m);
             if(!r.start)n2::both++;
         }else{
-            tfast::dot(n,r.len,w,x,out);
+            if(n2::native_pair){
+                tpair::single(n,r.len,w,x,out);
+                if(!r.start)n2::native_mv++;
+            }else tfast::dot(n,r.len,w,x,out);
             if(!r.start)n2::b1++;
         }
     }else nbflat::dot(n,m,r.start,r.len,y->src[0]->data,(float*)y->data+r.start,m,q,y->ne[1],(n/32)*34);

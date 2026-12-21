@@ -48,3 +48,8 @@ This is an unofficial quantized derivative. The target, draft and optional low-r
 ### 连续验算用的第二版预测头
 
 [v0.1.14 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.14)提供 `mtp-v2.bin`，共 8,677,658 字节，SHA-256 为 `de75000c26f44edc1a753af0f7112a55ba8ffffe9811a1c595765227555bf836`。仅 `u` 使用，沿用上述教师、合成数据划分和 Apache-2.0 许可。训练时从 T32 临时 GGUF 的输入词向量和输出矩阵提取词表特征。导出时将投影折入小头的词表，推理时无需额外的教师权重。主模型、T32 和词表保持不变。
+
+
+### 第三版预测头
+
+[v0.1.15 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.15)提供 `mtp-v3.bin`，共 8,973,338 字节，SHA-256 为 `ef8f464bf8263866914a14a93ddbf83ae3356911a658c4b5d5c7a884577b81f4`。仅 `w` 使用。沿用相同的 T32 教师、合成数据和 Apache-2.0 许可。第三版使用独立归一化和额外的残差层，未修改主模型。

@@ -45,7 +45,35 @@ inline uint8x16_t fourth(uint8x16_t a,uint8x16_t b,uint8x16_t c){
 inline int8x16_t lo(uint8x16_t x){return vreinterpretq_s8_u8(vshlq_n_u8(x,5));}
 inline int8x16_t hi(uint8x16_t x){return vreinterpretq_s8_u8(vandq_u8(x,vdupq_n_u8(224)));}
 
-template<int B> static inline void dot(int n,int rows,const Panel *src,const void *q,int pitch,float *out,int bs){
+// Convert four independent 4-byte rows to two 8-channel fragments per
+// vector in the private CPU copy. Keep all eight 3-bit codes per tuple.
+// Each fragment still has two free bits per byte for the fourth vector.
+inline void zip_weights(Panel *p,size_t count){
+    for(size_t i=0;i<count;i++)for(int g=0;g<2;g++){
+        auto r=p[i].x[g];
+        auto a=vld1q_u8(r[0]),b=vld1q_u8(r[1]),c=vld1q_u8(r[2]);
+        auto d=fourth(a,b,c);
+        d=vbslq_u8(vdupq_n_u8(224),vshlq_n_u8(d,2),d);
+        auto ab=vzipq_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b));
+        auto cd=vzipq_u32(vreinterpretq_u32_u8(c),vreinterpretq_u32_u8(d));
+        auto last=vreinterpretq_u8_u32(cd.val[1]);
+        auto bits=vbslq_u8(vdupq_n_u8(7),last,vshrq_n_u8(last,2));
+        const auto mask=vdupq_n_u8(24);
+        vst1q_u8(r[0],vbslq_u8(mask,vshlq_n_u8(bits,3),vreinterpretq_u8_u32(ab.val[0])));
+        vst1q_u8(r[1],vbslq_u8(mask,vshlq_n_u8(bits,1),vreinterpretq_u8_u32(ab.val[1])));
+        vst1q_u8(r[2],vbslq_u8(mask,vshrq_n_u8(bits,1),vreinterpretq_u8_u32(cd.val[0])));
+    }
+}
+// Only for fallback SDOT shapes. Restore the logical order in registers.
+inline void unzip(uint8x16_t& a,uint8x16_t& b,uint8x16_t& c,uint8x16_t& d){
+    auto ab=vuzpq_u32(vreinterpretq_u32_u8(a),vreinterpretq_u32_u8(b));
+    d=vbslq_u8(vdupq_n_u8(224),vshlq_n_u8(d,2),d);
+    auto cd=vuzpq_u32(vreinterpretq_u32_u8(c),vreinterpretq_u32_u8(d));
+    a=vreinterpretq_u8_u32(ab.val[0]);b=vreinterpretq_u8_u32(ab.val[1]);
+    c=vreinterpretq_u8_u32(cd.val[0]);d=vreinterpretq_u8_u32(cd.val[1]);
+    d=vbslq_u8(vdupq_n_u8(7),d,vshrq_n_u8(d,2));
+}
+template<int B> static inline void dot(int n,int rows,const Panel *src,const void *q,int pitch,float *out,int bs,bool zipped=false){
     for(int r=0;r<rows;r+=8){
         float32x4_t f[B][2]={};
         for(int k=0;k<n/32;k++,src++){
@@ -65,6 +93,7 @@ template<int B> static inline void dot(int n,int rows,const Panel *src,const voi
             for(int g=0;g<2;g++){
                 auto a=vld1q_u8(src->x[g][0]),b=vld1q_u8(src->x[g][1]),c=vld1q_u8(src->x[g][2]);
                 auto d=fourth(a,b,c);
+                if(zipped)unzip(a,b,c,d);
                 const int8x16_t w[8]={lo(a),hi(a),lo(b),hi(b),lo(c),hi(c),lo(d),hi(vshlq_n_u8(d,2))};
                 #pragma clang loop unroll(full)
                 for(int i=0;i<B;i++){
@@ -82,7 +111,7 @@ template<int B> static inline void dot(int n,int rows,const Panel *src,const voi
 }
 // For multi-token prefill only. Reconstruct at most one row tile at a time,
 // sign-extending the 3-bit codes into the ordinary interleaved Q4_0 kernel.
-inline void expand(int n,const Panel *src,uint8_t *dst){
+inline void expand(int n,const Panel *src,uint8_t *dst,bool zipped=false){
     for(int k=0;k<n/32;k++)for(int g=0;g<2;g++){
         auto z=dst+72*(g*(n/32)+k);
         memcpy(z,src[k].scale+g*4,8);
@@ -95,6 +124,10 @@ inline void expand(int n,const Panel *src,uint8_t *dst){
             auto l=vreinterpretq_u8_s8(vshrq_n_s8(lo(v[j]),5));
             auto h=vreinterpretq_u8_s8(vshrq_n_s8(hi(j==3?vshlq_n_u8(d,2):v[j]),1));
             packed[j]=vreinterpretq_u32_u8(vbslq_u8(vdupq_n_u8(15),l,h));
+        }
+        if(zipped){
+            for(int j=0;j<4;j++)vst1q_u8(z+8+16*j,vreinterpretq_u8_u32(packed[j]));
+            continue;
         }
         for(int p=0;p<2;p++){
             auto u=packed[2*p],w=packed[2*p+1];
