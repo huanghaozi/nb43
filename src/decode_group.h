@@ -27,6 +27,7 @@ extern "C" void nb_relay_capture(ggml_tensor *v){
     }
 }
 #include "norm32.h"
+extern "C" int nb_live_enabled(void){return n2::live;}
 extern "C" int nb_joint_enabled(void){return n2::joint;}
 extern "C" int nb_prefix_enabled(void){return n2::flow;}
 #include "shard_jobs.h"
@@ -46,7 +47,13 @@ static bool vec(Tensor *x,int n){
            ggml_is_contiguous(x);
 }
 static bool apart(Tensor *a,Tensor *b);
+// Threads 0 and 23 occupy neighbouring slots of one NUMA node.
+static thread_local const Tensor *normalized;
+static int norm_row(int ith){
+    return n2::front?(ith==0?0:ith==23?1:2):ith;
+}
 extern "C" int nb_norm(const Params *p,Tensor *rms,Tensor *mul){
+    normalized=nullptr;
     if((!n2::flow&&!n2::joint)||p->nth!=24)return 0;
     const int mode=nb_stage_now();
     if(n2::joint?mode!=NB_TUNE:(mode!=NB_DUAL&&mode!=NB_DUAL_TRACE))return 0;
@@ -54,8 +61,10 @@ extern "C" int nb_norm(const Params *p,Tensor *rms,Tensor *mul){
     if(!vec(x,3072)||!vec(w,3072)||!vec(mul,3072)||w->ne[1]!=1||
        (!n2::joint&&x->ne[1]!=1)||x->ne[1]!=mul->ne[1]||
        (!apart(mul,x)&&mul->data!=x->data)||!apart(mul,w))return 0;
-    if(p->ith<x->ne[1]){
-        const int offset=3072*p->ith;
+    normalized=mul;
+    const int row=norm_row(p->ith);
+    if(row<x->ne[1]){
+        const int offset=3072*row;
         float eps;
         memcpy(&eps,rms->op_params,sizeof(eps));
         const bool slow=norm32::run((float*)mul->data+offset,(const float*)x->data+offset,(const float*)w->data,eps);
@@ -170,6 +179,19 @@ static inline void hint_ffn(Params *p,Tensor *y,bool tail=false){
 // Other workers can start pulling their local shard while it is produced.
 // The graph's existing RMS barrier publishes both the FP32 and Q8 rows.
 extern "C" int nb_early_pack(Params *p,Tensor *x,Tensor *next){
+    if(n2::front){
+        if(normalized!=x||p->nth!=24||!vec(x,3072)||
+           (next->ne[0]!=10752&&next->ne[0]!=6144)||!matrix(next,x,3072,next->ne[0]))return 0;
+        const int row=norm_row(p->ith);
+        if(row<x->ne[1]){
+            auto &in=row?main_second:main_in;
+            tstream::pack((const float*)x->data+3072*row,in,0,3072);
+            if(x->ne[1]==2)main_zip.side(in,row);
+        }
+        if(!p->ith){n2::early++;n2::prep1++;}
+        hint_ffn(p,next);
+        return 1;
+    }
     if(!n2::dual_opt||p->nth!=24||!vec(x,3072)||x->ne[1]!=1||
        (next->ne[0]!=10752&&next->ne[0]!=6144)||!matrix(next,x,3072,next->ne[0]))return 0;
     if(p->ith==0){

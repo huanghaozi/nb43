@@ -53,7 +53,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     auto ids=common_tokenize(ctx,text,false,true);
     if(ids.size()<2||ids[0]!=llama_vocab_bos(vocab)||ids[1]==ids[0]||
        ids.size()+limit+8>llama_n_ctx(ctx)||ids.size()>llama_n_batch(ctx))return 4;
-    if((n2::measure||n2::tuned) && (limit!=32 || n2::lane_trial || nb43_current()!=nb43_neon))return 25;
+    if((n2::measure||n2::tuned) && ((limit!=32&&!(n2::live&&limit==96)) || n2::lane_trial || nb43_current()!=nb43_neon))return 25;
     if(n2::three && (n2::low_count.load()!=154||n2::low_bytes.load()!=1377632256))return 26;
     nbdiag::Run profile;
     if(n2::lane_weights&&!nb43_current())return 20;
@@ -74,9 +74,14 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         relay::run->layers.resize(relay::count);
     }
     int64_t start=ggml_time_us();
-    for(int i=0;i<(int)ids.size()-1;i++)batch.add(ids[i],i,0,false);
+    // Keep the final input token inside decode. Request the normalized
+    // state preceding it for a proposal at position zero. Its logits are
+    // never used to emit a token. The extra prefix work counts in prefill.
+    for(int i=0;i<(int)ids.size()-1;i++)batch.add(ids[i],i,0,n2::live&&i+2==(int)ids.size());
     if(llama_process(ctx,LLAMA_PROCESS_TYPE_DECODE,batch.get()))return 9;
     llama_synchronize(ctx);
+    const bool seeded=n2::live&&mtp::state.cols==1;
+    if(seeded)committed_row=0;
     // Four tokens per segment, with each ISA occupying four segments at
     // equal mean position. One sequence, one model copy, no replay.
     static constexpr int order[8]={0,1,1,0,1,0,0,1};
@@ -91,7 +96,8 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     int64_t generated=ggml_time_us(),mark=generated,first=0,warm=0,last=0;
     auto id=ids.back();
     bool eos=false;
-    int done=0;
+    int done=0,warm_count=4;
+    bool warm_recorded=false;
     nbteam::Run compare;
     while(done<limit&&!eos){
         if(n2::continuous&&!n2::joint&&done==10){
@@ -115,7 +121,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         if(n2::mtp){
             // Four warm tokens, six consecutive B1 controls, then a
             // continuous run of B2 until fewer than two outputs remain.
-            if(done>=(n2::continuous?10:4)&&done+1<limit){
+            if((n2::live?committed_row>=0:done>=(n2::continuous?10:4))&&done+1<limit){
                 proposal=future.predict(committed_row,id,high);
                 if(proposal<0||llama_vocab_is_eog(vocab,proposal))return 31;
                 // One pair every three calls in diagnostic mode. In live
@@ -140,9 +146,11 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         batch.add(id,pos,0,true);
         if(guess>=0){batch.add(guess,pos+1,0,true);++tries;}
         if(llama_process(ctx,LLAMA_PROCESS_TYPE_DECODE,batch.get()))return 10;
+        int64_t logits_ready=0;
         for(int j=0;j<(guess>=0?2:1);j++){
             float *logits=llama_get_logits_ith(ctx,j);
             if(!logits)return 11;
+            if(n2::live&&!j)logits_ready=ggml_time_us();
             if(n2::measure)profile.ready=nb_now();
             if(relay::run&&!done)memcpy(relay::run->reference,logits,sizeof(relay::run->reference));
             penalty.apply(logits,{});
@@ -166,7 +174,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
                 last=ggml_time_us();
                 if(n2::team)compare.finish(done,last-prev);
                 if(done==0)first=last;
-                if(done==3)warm=last;
+                if(done==3&&!n2::live)warm=last;
             }
             if(n2::measure)profile.end(done);
             if(n2::lane_trial && done%4==3){
@@ -187,14 +195,19 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
             }
         }
         if(guess>=0){pair_us+=ggml_time_us()-tick;pair_out+=done-before;}
-        if(n2::mtp&&before>=4){
+        // A paired round belongs entirely to warmup or entirely to the
+        // steady interval. Never count a free second token at the boundary.
+        if(n2::live&&!warm_recorded&&done>=4){
+            warm_count=done;warm_recorded=true;warm=ggml_time_us();
+        }
+        if(n2::mtp&&(n2::live||before>=4)){
             const int64_t finish=ggml_time_us();
             if(guess>=0){
                 stats.verified(finish-tick,done-before,hits!=old_hits,eos);
-                if(n2::joint)detail.record(finish-tick,hits!=old_hits,eos);
+                if(n2::joint)detail.record(finish-tick,hits!=old_hits,eos,tick,model_begin,logits_ready);
                 else if(n2::native_pair)costs.record(finish-tick,hits!=old_hits,eos);
             }
-            else if(!eos&&(!n2::continuous||before<10)){stats.singles++;stats.single+=finish-model_begin;}
+            else if(!eos&&(n2::live||!n2::continuous||before<10)){stats.singles++;stats.single+=finish-model_begin;}
         }
     }
     n2::candidate=-1;
@@ -223,7 +236,18 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
             fprintf(stderr,"REUSE rounds=%d tried=%d hit=%d shared=%lu pair_net=%d pair_ms=%.2f est_MB_t=%.2f\n",
                 rounds,tries,hits,shared,pair_out,tries?pair_us*.001/tries:0.,est);
         }
-        if(done>4&&last>warm)
+        if(n2::live){
+            fprintf(stderr,"LIVE seed=%d controls=0 rounds=%d pairs=%d single=%d early=%u/%d assist=%u warm_n=%d\n",
+                int(seeded),rounds,tries,rounds-tries,n2::early.load(),88*rounds,n2::helper_q.load(),
+                warm_recorded?warm_count:done);
+            fprintf(stderr,"END2END prompt_ms=%.3f decode_ms=%.3f total_ms=%.3f first_out_ms=%.3f budget_ms=%.3f over_ms=%.3f\n",
+                (generated-start)*.001,sec*1000.,(generated-start)*.001+sec*1000.,
+                first?(first-start)*.001:-1.,25.*done,sec*1000.-25.*done);
+            if(warm_recorded&&done>warm_count&&last>warm)
+                fprintf(stderr,"RATE first_ms=%.2f warm_ms=%.2f steady_n=%d steady_ms=%.2f steady_tps=%.3f\n",
+                  (first-generated)/1000.,(warm-generated)/1000.,done-warm_count,
+                  (last-warm)/(1000.*(done-warm_count)),(done-warm_count)*1.e6/(last-warm));
+        }else if(done>4&&last>warm)
             fprintf(stderr,"\nRATE first_ms=%.2f next3_ms=%.2f steady_n=%d steady_ms=%.2f steady_tps=%.3f\n",
                 (first-generated)/1000.,(warm-first)/3000.,done-4,(last-warm)/(1000.*(done-4)),(done-4)*1.e6/(last-warm));
         fprintf(stderr,"FUSE ffn=%u qkv=%u add=%u up_A=%d down_A=%d\n",

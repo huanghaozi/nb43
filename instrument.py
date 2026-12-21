@@ -40,6 +40,7 @@ replace(loop, """    const int nb_mode = (params.nth == 16 || params.nth == 24) 
     const bool nb_stream = nb_dual && nb_stream_enabled();
     const bool nb_prefix = nb_dual && nb_prefix_enabled();
     nb_dual_ith = nb_dual && !nb_stream && !nb_prefix ? state->ith : -1;
+    const bool nb_live = params.nth == 24 && nb_live_enabled();
     struct nb_span *nb_span = nb_mode == NB_TUNE && params.nth == 24 && nb_joint_enabled()
         ? &nb_spans[state->ith] : NULL;
     if (nb_span) nb_span_begin(nb_span);
@@ -65,7 +66,7 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
         }
         if ((nb_mode == NB_TUNE || nb_mode == NB_TEAM_TRACE || nb_dual) && !params.use_ref && node->op == GGML_OP_MUL_MAT &&
             !cplan->abort_callback) {
-            int flags = (nb_dual && nb_packed_idx == node_n ? 1 : 0) | (nb_stream ? 4 : 0) | (nb_prefix ? 8 : 0);
+            int flags = (nb_packed_idx == node_n ? 1 : 0) | (nb_stream ? 4 : 0) | (nb_prefix ? 8 : 0);
             if (nb_dual && node->ne[0] == 10752 && node_n+3 < cgraph->n_nodes &&
                 ggml_node_has_n_uses(cgraph,node_n,1) && ggml_node_has_n_uses(cgraph,node_n+1,1) &&
                 ggml_node_has_n_uses(cgraph,node_n+2,1)) flags |= 2;
@@ -78,9 +79,12 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
             else if (node->op == GGML_OP_MUL_MAT && node->ne[0] == 166144)
                 nb_relay_capture(node);
         }
-        // The fused one-position RMS+MUL is produced entirely by worker 0.
-        // Complete its Q8 input before the existing outer publication barrier.
-        if (nb_dual && n_fused == 1 && node->op == GGML_OP_RMS_NORM &&
+        // Prefill may supply the first predictor state. No generation or sampling here.
+        if (nb_live && nb_mode == NB_OFF && !state->ith &&
+            node->op == GGML_OP_MUL_MAT && node->ne[0] == 166144)
+            nb_relay_capture(node);
+        // Complete the Q8 rows on their original writers before publication.
+        if ((nb_dual || (nb_live && nb_mode == NB_TUNE)) && n_fused == 1 && node->op == GGML_OP_RMS_NORM &&
             !params.use_ref && !cplan->abort_callback && node_n+2 < cgraph->n_nodes &&
             nb_early_pack(&params,cgraph->nodes[node_n+1],cgraph->nodes[node_n+2]))
             nb_packed_idx = node_n+2;""")

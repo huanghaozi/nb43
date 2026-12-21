@@ -119,7 +119,7 @@ struct Stats {
     void report(int hits,unsigned long shared,float gate){
         const double overhead=propose*.001/std::max(1,evaluated);
         fprintf(stderr,"MTP mode=%s top1=%d/%d high=%d/%d margin=%.3f head_ms=%.3f rollback=%d\n",
-            n2::continuous?"continuous":n2::trial_mtp?"probe":"gated",right,evaluated,correct,confident,gate,overhead,rollback);
+            n2::live?"live":n2::continuous?"continuous":n2::trial_mtp?"probe":"gated",right,evaluated,correct,confident,gate,overhead,rollback);
         const double base=.001*single/std::max(1,singles),cost=.001*pair/std::max(1,pairs);
         fprintf(stderr,"VERIFY single=%d single_ms=%.3f pairs=%d pair_ms=%.3f hit=%d mm=%lu/%d\n",
             singles,base,pairs,cost,hits,shared,308*pairs);
@@ -133,9 +133,9 @@ struct Stats {
                 accepted,yes,misses,no,pairs-complete);
             // Fit observed outcome costs, including any scheduling outliers. Solve
             // no + p*(yes-no) <= (1+p)*target rather than fixing mean cost.
-            if(accepted&&misses&&complete==pairs&&singles&&yes>0){
+            if(accepted&&misses&&complete==pairs&&(singles||n2::live)&&yes>0){
                 fprintf(stderr,"BUDGET ");
-                for(int i=0;i<2;i++){
+                for(int i=n2::live?1:0;i<2;i++){
                     const double target=i?25.:base;
                     fprintf(stderr,"%s=",i?"goal40_pct":"break_pct");
                     if(target<=yes-no)fprintf(stderr,"%s ",no>=target?"unreachable":"unstable");

@@ -120,7 +120,10 @@ static int kv_team(Params *p,Tensor **v,int left,bool stream,bool flow){
     // On 24 workers, the middle Q fragment includes both neighbours'
     // boundary rows. Publish it before the two outer RoPE slices use it.
     // Each of those outer slices still owns exactly two complete heads.
-    if(flow&&slot==first+2){
+    // Distribute 768 Q rows plus 128 K and 128 V as 344/344/336.
+    // Each worker still rotates and attends exactly its own two heads.
+    const bool assist=flow||n2::front;
+    if(assist&&slot==first+2){
         // Help both K/V producers before processing our own two heads.
         // No peer consumes these boundary rows until the release below.
         piece(v[0],first*256+216,80,false);
@@ -131,7 +134,7 @@ static int kv_team(Params *p,Tensor **v,int left,bool stream,bool flow){
         piece(v[0],q.start,q.len,true);
     }
     ready[slot].seq.store(epoch,std::memory_order_release);
-    if(flow){
+    if(assist){
         auto r=prefix::query(slot);
         piece(v[0],r.first,r.n,false);
     }else if(!stream){
@@ -142,10 +145,10 @@ static int kv_team(Params *p,Tensor **v,int left,bool stream,bool flow){
     const uint64_t before=(mode==NB_TEAM_TRACE||mode==NB_DUAL_TRACE)?nb_now():0;
     // Each outer worker needs only the middle fragment and its peer's KV
     // publication. No producer reaches a later epoch before the O barrier.
-    for(int peer=first;peer<first+((stream||flow)?3:2);peer++)
+    for(int peer=first;peer<first+((stream||assist)?3:2);peer++)
         while(ready[peer].seq.load(std::memory_order_acquire)!=epoch)asm volatile("yield");
     if(before)(mode==NB_DUAL_TRACE?nb_alt:nb_workers)[p->ith].kv_wait+=nb_now()-before;
-    if(stream||flow)rotate_columns(&own,v[2]);
+    if(stream||assist)rotate_columns(&own,v[2]);
     attend_columns(&own,v[18]);
     if(stream){
         const int start=own.ith*len;

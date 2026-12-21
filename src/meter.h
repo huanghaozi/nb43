@@ -19,6 +19,7 @@ extern "C" {
 extern struct nb_worker nb_workers[24],nb_alt[24];
 extern struct nb_span nb_spans[24];
 int nb_joint_enabled(void);
+int nb_live_enabled(void);
 void nb_dual_wait(int ith);
 int nb_stage_now(void);
 int nb_stream_enabled(void);

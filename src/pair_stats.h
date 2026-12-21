@@ -7,15 +7,18 @@
 #include <cstdio>
 namespace joint {
 struct Round {
+    double propose=0,enter=0,leave=0,emit=0;
     double ms=0,gap=0,skew=0,head=0,graph=0;
     int cpu=-1,valid=0,heads=0;
     long switches=0;
     char result='?';
 };
 struct Trace {
-    Round r[32]{};
+    static constexpr int capacity=96;
+    Round r[capacity]{};
     int n=0;
-    void record(int64_t us,bool hit,bool eos){
+    void record(int64_t us,bool hit,bool eos,int64_t tick,int64_t call,int64_t logits){
+        if(n>=capacity)std::abort();
         auto &t=r[n++];
         t.ms=us*.001;t.result=eos?'E':hit?'H':'M';
         uint64_t first=UINT64_MAX,last=0,end=0,begin_head=UINT64_MAX,end_head=0;
@@ -33,11 +36,16 @@ struct Trace {
             if(t.cpu<0||gap>t.gap){t.gap=gap;t.cpu=n2::cores[n2::rank(i,24)];}
         }
         t.skew=(last-first)*1.e-6;t.graph=(end-first)*1.e-6;
+        // ggml_time_us and nb_now both use CLOCK_MONOTONIC on Linux.
+        t.propose=(call-tick)*.001;
+        t.enter=(first*.001-call)*.001;
+        t.leave=(logits-end*.001)*.001;
+        t.emit=(tick+us-logits)*.001;
         if(t.heads==24)t.head=(end_head-begin_head)*1.e-6;
     }
     void report(int net){
         if(!n)return;
-        double head[2]={},total=0,busy=0,extra=0,gap=0,times[32]={};
+        double head[2]={},total=0,busy=0,extra=0,gap=0,times[capacity]={};
         int c[2]={},worst=0,valid=0,heads=0;
         long sw=0;
         for(int i=0;i<n;i++){
@@ -61,10 +69,31 @@ struct Trace {
         const auto &s=r[worst];
         fprintf(stderr,"TAIL round=%d result=%c ms=%.3f graph=%.3f head=%.3f start_skew=%.3f max_gap=%.3f cpu=%d invol=%ld\n",
             worst+1,s.result,s.ms,s.graph,s.head,s.skew,s.gap,s.cpu,s.switches);
+        if(n2::live){
+            for(int i:{0,worst}){
+                const auto &a=r[i];
+                fprintf(stderr,"PHASE round=%d ms=%.3f predict=%.3f enter=%.3f graph=%.3f leave=%.3f emit=%.3f gap=%.3f skew=%.3f\n",
+                    i+1,a.ms,a.propose,a.enter,a.graph,a.leave,a.emit,a.gap,a.skew);
+                if(!worst)break;
+            }
+            if(n>1){
+                Round avg{};
+                for(int i=1;i<n;i++){
+                    avg.propose+=r[i].propose;avg.enter+=r[i].enter;avg.graph+=r[i].graph;
+                    avg.leave+=r[i].leave;avg.emit+=r[i].emit;
+                }
+                const double d=n-1.;
+                fprintf(stderr,"PHASE next=%d ms=%.3f predict=%.3f enter=%.3f graph=%.3f leave=%.3f emit=%.3f\n",
+                    n-1,(total-r[0].ms)/d,avg.propose/d,avg.enter/d,avg.graph/d,avg.leave/d,avg.emit/d);
+            }
+        }
         fprintf(stderr,"TARGET net=%d med_ms=%.3f mean_ms=%.3f for40_ms=%.3f excess_ms=%.3f\n",
             net,(times[(n-1)/2]+times[n/2])*.5,total/n,25.*net/n,(total-25.*net)/n);
         fprintf(stderr,"ROUNDS ms");
-        for(int i=0;i<n;i++)fprintf(stderr," %c%.1f",r[i].result,r[i].ms);
+        for(int i=0;i<n;i++){
+            if(i&&i%24==0)fprintf(stderr,"\nROUNDS +%d",i);
+            fprintf(stderr," %c%.1f",r[i].result,r[i].ms);
+        }
         fprintf(stderr,"\n");
     }
 };

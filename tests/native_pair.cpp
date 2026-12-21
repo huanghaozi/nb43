@@ -2,6 +2,7 @@
 #include "t32_pair.h"
 #include <cassert>
 #include <vector>
+#include <thread>
 #include <cstdio>
 int main(){
     unsigned seed=74;
@@ -28,6 +29,18 @@ int main(){
         tpair::Zipped z;z.pack(u,v,0,n);
         float ref[2*rows],out[2*rows];
         tpair::packed(n,rows,a.data(),u,v,ref,ref+rows,z);
+        if(n==3072){
+            tpair::Zipped split;
+            memset(&split,0xa5,sizeof(split));
+            std::thread peer([&]{split.side(v,1);});
+            split.side(u,0);
+            peer.join();
+            assert(!memcmp(split.x,z.x,96*64));
+            for(int k=96;k<10752/32;k++)for(auto &g:split.x[k])
+                for(int8_t val:g)assert(uint8_t(val)==0xa5);
+            tpair::packed<true>(n,rows,b.data(),u,v,out,out+rows,split);
+            assert(!memcmp(ref,out,sizeof(ref)));
+        }
         tpair::packed<true>(n,rows,b.data(),u,v,out,out+rows,z);
         assert(!memcmp(ref,out,sizeof(ref)));
         tfast::dot(n,rows,a.data(),u,ref);

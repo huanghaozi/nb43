@@ -40,11 +40,17 @@ static __attribute__((noinline)) void dot(int n,int m,const t32::Panel *p,
 // Interleave the still-packed 32-bit fragments, sharing each ZIP across
 // both nibble extractions. No second copy or reordering of model weights.
 struct alignas(128) Zipped {
-    int8x16_t x[10752/32][4];
+    // Distinct byte ranges for each position. During fused RMS, two
+    // workers write the two halves before the graph's existing barrier.
+    int8_t x[10752/32][4][16];
+    void side(const tfast::Input &in,int column){
+        for(int k=0;k<96;k++)for(int j=0;j<4;j++)
+            vst1_s8(x[k][j]+column*8,vld1_s8(in.x[k]+j*8));
+    }
     void pack(const tfast::Input &a,const tfast::Input &b,int start,int len){
         for(int k=start/32;k<(start+len)/32;k++)
             for(int j=0;j<4;j++)
-                x[k][j]=vcombine_s8(vld1_s8(a.x[k]+j*8),vld1_s8(b.x[k]+j*8));
+                vst1q_s8(x[k][j],vcombine_s8(vld1_s8(a.x[k]+j*8),vld1_s8(b.x[k]+j*8)));
     }
 };
 template<bool zipped=false>
@@ -74,11 +80,11 @@ static __attribute__((noinline)) void packed(int n,int m,const t32::Panel *p,
                 int32x4_t sums[2];
                 #pragma clang loop unroll(full)
                 for(int r=0;r<2;r++){
-                    auto v=vmmlaq_s32(vdupq_n_s32(0),t32::lo(w[r]),x[k][0]);
-                    v=vmmlaq_s32(v,t32::lo(w[r+2]),x[k][1]);
-                    v=vmmlaq_s32(v,t32::hi(w[r]),x[k][2]);
+                    auto v=vmmlaq_s32(vdupq_n_s32(0),t32::lo(w[r]),vld1q_s8(x[k][0]));
+                    v=vmmlaq_s32(v,t32::lo(w[r+2]),vld1q_s8(x[k][1]));
+                    v=vmmlaq_s32(v,t32::hi(w[r]),vld1q_s8(x[k][2]));
                     const auto last=zipped&&r==1?vshlq_n_u8(w[3],2):w[r+2];
-                    sums[r]=vmmlaq_s32(v,t32::hi(last),x[k][3]);
+                    sums[r]=vmmlaq_s32(v,t32::hi(last),vld1q_s8(x[k][3]));
                 }
                 auto u=vuzp1q_s32(sums[0],sums[1]),v=vuzp2q_s32(sums[0],sums[1]);
                 af[g]=vfmaq_f32(af[g],vcvtq_f32_s32(u),vmulq_n_f32(scale[g],first.d[k]));
