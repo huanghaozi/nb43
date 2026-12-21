@@ -64,6 +64,7 @@ static void report(int rounds,int done,Run& r,int pairs){
     fprintf(stderr,"TEAM width=%d groups=%u/%d heads_per_cpu=%d q_A=%d early=%u private=%u\n",
         n2::width,n2::grouped.load(),44*rounds,48/n2::width,n2::cut(6144),
         n2::early.load(),n2::priv_ffn.load());
+    if(n2::joint)return;
     if(n2::continuous){
         // The final single-row tail is excluded from both operator controls.
         detail("B1",pairs?nb_alt:nb_workers,std::min(6,rounds-4));

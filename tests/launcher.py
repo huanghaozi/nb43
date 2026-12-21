@@ -39,6 +39,7 @@ class Test(unittest.TestCase):
                   "BLOCK new ms/t ffn=17 attn_path=8 head=3 rest=1 n=14",
                   "SPLIT new ms/t gate_up=10.0 down=5.0 qkv_attn=3 o=2",
                   "FLOW ffn=704 qhelp=704 rms=1440 fallback=0 prefix_rows_pct=62",
+                  "HEAD2 shared=16/16", "SCHED valid=384/384", "TAIL round=2", "TARGET net=21", "ROUNDS ms H40",
                   "CAUSE hit n=2", "SLOW round=3", "NATIVE weights=154/154", "PAIRED net=20 skip=8", "OUTCOME hit_n=6", "MTP mode=probe top1=4/26", "VERIFY single=16 pairs=7",
                   "BUDGET perfect_tps=38.0", "PROPOSE head_same=1 top1=1/31", "SHARE ms S=1/1 F=1/1 P=2/2 same=1",
                   "MATCH net_each=14 base_tps=30 new_tps=31"):
@@ -48,7 +49,7 @@ class Test(unittest.TestCase):
         self.assertEqual(b.metric_line("DFLASH path=/tmp/q"),"DFLASH incomplete")
 
     def test_kv_teams(self):
-        for mode,n in [("w",24),("u",24),("m1",24),("m2",24),("r",24),("ab",24),("24",24),("z16",16)]:
+        for mode,n in [("v",24),("w",24),("u",24),("m1",24),("m2",24),("r",24),("ab",24),("24",24),("z16",16)]:
             a = SimpleNamespace(mode=mode, plain=False, single=False, fast=False,
                                 lane=False, b1="auto", n=32, ref_prep=False, ref_head=False)
             self.assertEqual(b.configuration(a), (n,False,True))
@@ -64,7 +65,7 @@ class Test(unittest.TestCase):
                 b.lane_mode(a,True,set())
 
     def test_mtp_release(self):
-        for key,version in [(b.MTP,"v0.1.13"),(b.MTP2,"v0.1.14"),(b.MTP3,b.VERSION)]:
+        for key,version in [(b.MTP,"v0.1.13"),(b.MTP2,"v0.1.14"),(b.MTP3,"v0.1.15")]:
             self.check_mtp(key,version)
 
     def check_mtp(self,asset,version):
@@ -82,6 +83,20 @@ class Test(unittest.TestCase):
             b.install(asset)
             self.assertEqual(get.call_count,1)
             self.assertEqual((Path(path)/asset).read_bytes(),body)
+
+    def test_pair_controls(self):
+        args = SimpleNamespace(mode="v", plain=True, single=False, fast=False,
+                               lane=False, b1="auto", n=32, ref_prep=False, ref_head=True, old_layout=False)
+        self.assertEqual(b.lane_mode(args, True, set()), "fixed")
+        args.old_layout = True
+        with self.assertRaises(RuntimeError):
+            b.configuration(args)
+        args.mode = "w"
+        with self.assertRaises(RuntimeError):
+            b.lane_mode(args, True, set())
+        args.ref_head = False
+        self.assertEqual(b.configuration(args), (24, False, True))
+        self.assertEqual(b.lane_mode(args, True, set()), "fixed")
 
     def test_t32_release(self):
         with tempfile.TemporaryDirectory() as path:

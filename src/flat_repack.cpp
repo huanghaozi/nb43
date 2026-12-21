@@ -4235,6 +4235,7 @@ static int repack_mxfp4_to_mxfp4_8_bl(struct ggml_tensor * t, int interleave_blo
 #include "placement.h"
 #include "bound_head.h"
 #include "nb43_flat_runtime.h"
+#include "head_pair.h"
 #include "ffn_pair.h"
 namespace ggml::cpu::repack {
 // repack
@@ -4776,6 +4777,17 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                                 nb1/nb0,wdata,ne11,nbw1);
                 } else {
                     const auto *x=(const char*)src0->data+first*nb01;
+                    if(n2::joint&&n2::paired_head&&n2::candidate>=0&&nth==24&&ne11==2&&ne00==3072&&
+                       ne01==166144&&nb01==1728&&nb0==sizeof(float)&&nbw1>=96*34){
+                        // Each worker prepares 6 KiB of zipped Q8 privately.
+                        // Avoid a second global rendezvous or a second read.
+                        nbhead::Pair in;
+                        in.prepare(wdata,wdata+nbw1);
+                        nbhead::both(len,x,in,(float*)dst->data+first,
+                                     (float*)((char*)dst->data+nb1)+first);
+                        if(!ith)n2::joint_calls++;
+                        return;
+                    }
                     if(ne11>=4)gemm<BLOC_TYPE,INTER_SIZE,NB_COLS,PARAM_TYPE>(ne00,
                         (float*)dst->data+first,nb1/nb0,x,wdata,ne11-ne11%4,len);
                     for(int j=ne11-ne11%4;j<ne11;j++){

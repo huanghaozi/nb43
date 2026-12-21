@@ -8,6 +8,7 @@
 #include "relay_probe.h"
 #include "mtp.h"
 #include "outcome.h"
+#include "pair_stats.h"
 namespace n2 {
 struct alignas(128) Winner { float value; int id; };
 static Winner best[24];
@@ -35,7 +36,7 @@ static ggml_threadpool_t attach_pool(llama_context *ctx,llama_context *draft) {
     auto cfg=ggml_threadpool_params_default(n2::width);
     cfg.strict_cpu=true;
     for(int i=0;i<n2::width;++i)cfg.cpumask[n2::cores[i]]=true;
-    cfg.poll=0;
+    cfg.poll=n2::joint?1:0;
     auto pool=ggml_threadpool_new(&cfg);
     if(!pool)std::abort();
     llama_attach_threadpool(ctx,pool,nullptr);
@@ -63,6 +64,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     mtp::Head future;
     mtp::Stats stats;
     outcome::Trace costs;
+    joint::Trace detail;
     int committed_row=-1;
     if(n2::mtp&&!future.load())return 30;
     auto pool=attach_pool(ctx,nullptr);
@@ -92,7 +94,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     int done=0;
     nbteam::Run compare;
     while(done<limit&&!eos){
-        if(n2::continuous&&done==10){
+        if(n2::continuous&&!n2::joint&&done==10){
             // The preceding graph has synchronized. Save six B1 controls
             // without changing the worker stage or the barrier algorithm.
             memcpy(nb_alt,nb_workers,sizeof(nb_alt));
@@ -103,7 +105,7 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         if(n2::measure)profile.begin(done);
         if(n2::team)nbdiag::mode.store(nbteam::variant(done)?
             (done<4?NB_DUAL:NB_DUAL_TRACE):(done<4?NB_TUNE:NB_TEAM_TRACE));
-        if(n2::continuous&&done+1==limit)nbdiag::mode.store(NB_TUNE);
+        if(n2::joint||(n2::continuous&&done+1==limit))nbdiag::mode.store(NB_TUNE);
         const int pos=int(ids.size())-1+done;
         const int64_t tick=n2::reuse?ggml_time_us():0;
         int guess=-1;
@@ -189,7 +191,8 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
             const int64_t finish=ggml_time_us();
             if(guess>=0){
                 stats.verified(finish-tick,done-before,hits!=old_hits,eos);
-                if(n2::native_pair)costs.record(finish-tick,hits!=old_hits,eos);
+                if(n2::joint)detail.record(finish-tick,hits!=old_hits,eos);
+                else if(n2::native_pair)costs.record(finish-tick,hits!=old_hits,eos);
             }
             else if(!eos&&(!n2::continuous||before<10)){stats.singles++;stats.single+=finish-model_begin;}
         }
@@ -208,7 +211,8 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
                 fprintf(stderr,"NATIVE weights=%u/154 mv=%u/%d mm=%u/%d\n",
                     n2::native_count.load(),n2::native_mv.load(),308*(rounds-tries),
                     n2::native_mm.load(),308*tries);
-                costs.report();
+                if(n2::joint)detail.report(stats.net);
+                else costs.report();
             }
         }else if(n2::reuse){
             const auto shared=n2::both.load()-initial_pairs;

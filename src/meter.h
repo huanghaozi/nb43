@@ -2,6 +2,13 @@
 #pragma once
 #include <stdint.h>
 #include <time.h>
+#include <sys/resource.h>
+// Written only by worker ith and published by the final graph barrier.
+struct __attribute__((aligned(128))) nb_span {
+    uint64_t start,stop,head_start,head_end,used;
+    long involuntary;
+    int valid;
+};
 enum nb_part { NB_UP,NB_DOWN,NB_QO,NB_KV,NB_HEAD,NB_ATTN,NB_OTHER,NB_PARTS };
 enum nb_stage { NB_OFF, NB_TRACE, NB_JOIN, NB_TUNE, NB_TEAM_TRACE, NB_DUAL, NB_DUAL_TRACE };
 struct nb_times { uint64_t total,outer,inner,calls,tail,mid; };
@@ -10,6 +17,8 @@ struct __attribute__((aligned(128))) nb_worker { struct nb_times part[NB_PARTS];
 extern "C" {
 #endif
 extern struct nb_worker nb_workers[24],nb_alt[24];
+extern struct nb_span nb_spans[24];
+int nb_joint_enabled(void);
 void nb_dual_wait(int ith);
 int nb_stage_now(void);
 int nb_stream_enabled(void);
@@ -31,6 +40,27 @@ static inline uint64_t nb_now(void){
     return (uint64_t)t.tv_sec*1000000000u+t.tv_nsec;
 }
 #ifndef __cplusplus
+static inline void nb_span_begin(struct nb_span *s){
+    struct timespec t;
+    struct rusage u;
+    s->head_start=s->head_end=0;
+    s->valid=!getrusage(RUSAGE_THREAD,&u)&&!clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);
+    if(s->valid){
+        s->used=(uint64_t)t.tv_sec*1000000000u+t.tv_nsec;
+        s->involuntary=u.ru_nivcsw;
+    }
+    s->start=nb_now();
+}
+static inline void nb_span_end(struct nb_span *s){
+    struct timespec t;
+    struct rusage u;
+    s->stop=nb_now();
+    s->valid=s->valid&&!clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)&&!getrusage(RUSAGE_THREAD,&u);
+    if(s->valid){
+        s->used=(uint64_t)t.tv_sec*1000000000u+t.tv_nsec-s->used;
+        s->involuntary=u.ru_nivcsw-s->involuntary;
+    }
+}
 static _Thread_local struct nb_times *nb_current;
 static _Thread_local uint64_t nb_last_end, nb_last_wait;
 static int nb_class(const struct ggml_tensor *node){

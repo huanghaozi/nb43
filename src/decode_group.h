@@ -27,6 +27,7 @@ extern "C" void nb_relay_capture(ggml_tensor *v){
     }
 }
 #include "norm32.h"
+extern "C" int nb_joint_enabled(void){return n2::joint;}
 extern "C" int nb_prefix_enabled(void){return n2::flow;}
 #include "shard_jobs.h"
 #include "t32_stream.h"
@@ -46,16 +47,18 @@ static bool vec(Tensor *x,int n){
 }
 static bool apart(Tensor *a,Tensor *b);
 extern "C" int nb_norm(const Params *p,Tensor *rms,Tensor *mul){
-    if(!n2::flow||p->nth!=24)return 0;
+    if((!n2::flow&&!n2::joint)||p->nth!=24)return 0;
     const int mode=nb_stage_now();
-    if(mode!=NB_DUAL&&mode!=NB_DUAL_TRACE)return 0;
+    if(n2::joint?mode!=NB_TUNE:(mode!=NB_DUAL&&mode!=NB_DUAL_TRACE))return 0;
     auto *x=rms->src[0],*w=mul->src[0]==rms?mul->src[1]:mul->src[0];
-    if(!vec(x,3072)||!vec(w,3072)||!vec(mul,3072)||x->ne[1]!=1||
+    if(!vec(x,3072)||!vec(w,3072)||!vec(mul,3072)||w->ne[1]!=1||
+       (!n2::joint&&x->ne[1]!=1)||x->ne[1]!=mul->ne[1]||
        (!apart(mul,x)&&mul->data!=x->data)||!apart(mul,w))return 0;
-    if(!p->ith){
+    if(p->ith<x->ne[1]){
+        const int offset=3072*p->ith;
         float eps;
         memcpy(&eps,rms->op_params,sizeof(eps));
-        const bool slow=norm32::run((float*)mul->data,(const float*)x->data,(const float*)w->data,eps);
+        const bool slow=norm32::run((float*)mul->data+offset,(const float*)x->data+offset,(const float*)w->data,eps);
         n2::fast_norm++;
         if(slow)n2::guard_norm++;
     }
@@ -96,9 +99,13 @@ static void pack(Tensor *x,void *q,n2::Rows r,tfast::Input& input){
         alignas(128) unsigned char tmp[34*24];
         if(r.len>768||r.len%32||r.start%32||x->ne[1]>(n2::mtp?2:1))std::abort();
         for(int i=0;i<x->ne[1];i++){
-            quant((const float*)x->data+r.start+i*x->ne[0],tmp,r.len);
             auto &dst=i==0?input:(&input==&main_in?main_second:down_second);
-            tfast::prepare(dst,tmp,r.start,r.len,r.start/32);
+            const auto *src=(const float*)x->data+r.start+i*x->ne[0];
+            if(n2::joint)tstream::pack(src,dst,r.start,r.len);
+            else{
+                quant(src,tmp,r.len);
+                tfast::prepare(dst,tmp,r.start,r.len,r.start/32);
+            }
         }
         // Pack each pair once in disjoint Q8 blocks. The existing prepare
         // and down barriers publish these for every projection on that input.

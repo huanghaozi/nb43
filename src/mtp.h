@@ -49,7 +49,8 @@ struct Head {
         char magic[8];uint32_t h[3];
         ids.resize(V);lookup.assign(N,V);
         H=n2::continuous?384:192;
-        residual=n2::native_pair;
+        // With the layout control, only the T32 storage order changes.
+        residual=n2::native_pair||(n2::continuous&&getenv("NB_MTP3"));
         w.resize(D*H+H+(V+1)*H*2+(V+1)+(residual?H*H+H:0));
         bool ok=fread(magic,1,8,file)==8&&!memcmp(magic,residual?"NB43MT3":"NB43MTP",8)&&
             fread(h,4,3,file)==3&&h[0]==D&&h[1]==uint32_t(H)&&h[2]==V&&
@@ -127,10 +128,10 @@ struct Stats {
             const double yes=.001*accepted_us/std::max(1,accepted);
             const double no=.001*rejected_us/std::max(1,misses);
             fprintf(stderr,"PAIRED net=%d tps=%.3f first_ms=%.3f next_ms=%.3f skip=%d saved_MB=%.2f\n",
-                net,1.e6*net/pair,first*.001,(pair-first)*.001/std::max(1,pairs-1),skips,skips*287.096832);
+                net,1.e6*net/pair,first*.001,(pair-first)*.001/std::max(1,pairs-1),skips,(skips+n2::joint_calls.load())*287.096832);
             fprintf(stderr,"OUTCOME hit_n=%d hit_ms=%.3f miss_n=%d miss_ms=%.3f eos_n=%d\n",
                 accepted,yes,misses,no,pairs-complete);
-            // A hit also runs the second full vocabulary projection. Solve
+            // Fit observed outcome costs, including any scheduling outliers. Solve
             // no + p*(yes-no) <= (1+p)*target rather than fixing mean cost.
             if(accepted&&misses&&complete==pairs&&singles&&yes>0){
                 fprintf(stderr,"BUDGET ");

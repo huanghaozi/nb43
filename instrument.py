@@ -40,14 +40,19 @@ replace(loop, """    const int nb_mode = (params.nth == 16 || params.nth == 24) 
     const bool nb_stream = nb_dual && nb_stream_enabled();
     const bool nb_prefix = nb_dual && nb_prefix_enabled();
     nb_dual_ith = nb_dual && !nb_stream && !nb_prefix ? state->ith : -1;
+    struct nb_span *nb_span = nb_mode == NB_TUNE && params.nth == 24 && nb_joint_enabled()
+        ? &nb_spans[state->ith] : NULL;
+    if (nb_span) nb_span_begin(nb_span);
     int nb_packed_idx = -1;
 """ + loop)
 # Restore the pool's own final rendezvous, including no-op/abort paths.
 finish = "    ggml_barrier(state->threadpool);"
 idx = source.index("\n" + finish + "\n", source.index(loop))
-source = source[:idx] + "\n    nb_dual_ith = -1;" + source[idx:]
+source = source[:idx] + "\n    if (nb_span) nb_span_end(nb_span);\n    nb_dual_ith = -1;" + source[idx:]
 replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);",
-        """        uint64_t begin = 0;
+        """        bool nb_head = nb_span && node->op == GGML_OP_MUL_MAT && node->ne[0] == 166144;
+        if (nb_head) nb_span->head_start = nb_now();
+        uint64_t begin = 0;
         if (nb_mode == NB_TRACE || nb_mode == NB_TEAM_TRACE || nb_mode == NB_DUAL_TRACE) {
             nb_current = &(nb_dual ? nb_alt : nb_workers)[state->ith].part[nb_class(node)];
             nb_last_end=0;
@@ -82,7 +87,8 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
 edge = """        if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }"""
-replace(edge, """        struct nb_times *record = nb_current;
+replace(edge, """        if (nb_head) nb_span->head_end = nb_now();
+        struct nb_times *record = nb_current;
         nb_current = NULL;
         const uint64_t before_sync = record ? nb_now() : 0;
 """ + edge + """

@@ -28,7 +28,8 @@ inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
 inline bool parallel_prep,paired_head,lane_weights,lane_trial,measure;
 inline bool tuned,skew;
 inline const char *three;
-inline bool mtp,trial_mtp,continuous,native_pair;
+inline bool mtp,trial_mtp,continuous,native_pair,joint;
+inline std::atomic<unsigned> joint_calls{};
 inline std::atomic<unsigned> native_count{},native_mm{},native_mv{};
 // For an active two-row verification graph only. Negative IDs disable
 // the shortcut during prefill, warmup and ordinary one-row decoding.
@@ -107,6 +108,8 @@ inline bool configure(int n){
     trial_mtp=mtp&&getenv("NB_MTP_TRIAL")!=nullptr;
     continuous=mtp&&getenv("NB_CONTINUOUS")!=nullptr;
     native_pair=getenv("NB_NATIVE_PAIR")!=nullptr;
+    joint=getenv("NB_JOINT")!=nullptr;
+    if(joint&&!native_pair)return false;
     if((continuous&&trial_mtp)||(native_pair&&!continuous))return false;
     reuse=mtp||getenv("NB_REUSE")!=nullptr;
     fast3=getenv("NB_FAST3")!=nullptr;
