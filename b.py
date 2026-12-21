@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.13"
+VERSION = "v0.1.14"
 T32_RELEASE = "v0.1.6"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
@@ -236,7 +236,10 @@ PARTS.update(EXTRA["parts"])
 MTP = "mtp-v1.bin"
 FILES[MTP] = dict(bytes=4351130, sha256="8c46a43dba80a133755b3a2691a770b54b94145f22800ed52514dc97da7362c7", parts=[MTP])
 PARTS[MTP] = [FILES[MTP]["bytes"], FILES[MTP]["sha256"]]
-FILES[BIN] = dict(bytes=9030856, sha256="d4d309fa47a837512e81e71c563379fa8da9995bd04a16039fd5aaa745b38910", parts=["nb43"])
+MTP2 = "mtp-v2.bin"
+FILES[MTP2] = dict(bytes=8677658, sha256="de75000c26f44edc1a753af0f7112a55ba8ffffe9811a1c595765227555bf836", parts=[MTP2])
+PARTS[MTP2] = [FILES[MTP2]["bytes"], FILES[MTP2]["sha256"]]
+FILES[BIN] = dict(bytes=9034832, sha256="cbec4520922a42ca0abb758db8c5c01a24c76a955c4f1eeb73c2bb51f410a8c4", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -494,8 +497,9 @@ def fetch(f, offset, url, size, digest):
 
 def install(key, hf=False, force=False):
     spec = FILES[key]
+    release = {BIN: VERSION, MTP2: VERSION, MTP: "v0.1.13", T32: T32_RELEASE}.get(key, "weights-v1")
     path = HOME / key
-    if not valid(path, spec, force or key in (BIN, MTP)):
+    if not valid(path, spec, force or key in (BIN, MTP, MTP2)):
         stage = HOME / (key + ".part")
         existing = check_file(stage)
         require(shutil.which("wget"), "wget missing")
@@ -503,7 +507,7 @@ def install(key, hf=False, force=False):
         need = max(0, total - (existing.st_size if existing else 0))
         require(shutil.disk_usage(HOME).free >= need + 512*MIB, "free disk space too low")
         with stage.open("r+b" if existing else "x+b", buffering=0) as f:
-            if hf and key not in (BIN, MTP, T32):
+            if hf and key not in (BIN, MTP, MTP2, T32):
                 print("HF", key, total, flush=True)
                 fetch(f, 0, HF + key, total, spec["sha256"])
             else:
@@ -513,7 +517,7 @@ def install(key, hf=False, force=False):
                     f.seek(offset)
                     if sha(f, size) != digest:
                         print("GH", key, i+1, "/", len(spec["parts"]), flush=True)
-                        fetch(f, offset, URL + (VERSION if key in (BIN, MTP) else T32_RELEASE if key == T32 else "weights-v1") + "/" + name,
+                        fetch(f, offset, URL + release + "/" + name,
                               size, digest)
                     offset += size
             f.truncate(total)
@@ -610,7 +614,7 @@ def monitor(command, env, mask, timeout, paths, before):
     print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
             "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ", "LANE ", "PAIR ",
-            "MTP ", "VERIFY ", "BUDGET ", "CAPTURE ", "PROPOSE ", "SHARE ", "MODEL ", "TEAM ", "BLOCK ", "SYNC ", "SPLIT ", "FLOW ", "MATCH ", "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "HOT ", "STREAM ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
+            "MTP ", "VERIFY ", "PAIRED ", "OUTCOME ", "BUDGET ", "CAPTURE ", "PROPOSE ", "SHARE ", "MODEL ", "TEAM ", "BLOCK ", "SYNC ", "SPLIT ", "FLOW ", "MATCH ", "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "HOT ", "STREAM ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
     metrics = [metric_line(x) for x in lines if x.startswith(keep)]
     print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
@@ -630,8 +634,8 @@ PLAIN_MODES = {"p": (4, False), "a": (4, True), "p8": (8, False),
                "a8": (8, True), "p16": (16, False), "k": (16, False), "m": (16, False), "j": (16, False),
                "t": (16, False), "n": (16, False), "x": (16, False),
                "z16": (16, False), "24": (24, False), "ab": (24, False), "r": (24, False),
-               "m1": (24, False), "m2": (24, False)}
-MTP_MODES = ("m1", "m2")
+               "m1": (24, False), "m2": (24, False), "u": (24, False)}
+MTP_MODES = ("m1", "m2", "u")
 TEAMS = ("z16", "24", "ab", "r", *MTP_MODES)
 
 
@@ -642,7 +646,7 @@ def expand_shortcut(args):
 
 
 def configuration(args):
-    require(not getattr(args, "equal", False) or args.mode in ("j","n","t","x",*TEAMS), "--equal applies to j, n, t, x, z16, 24, ab, r, m1 and m2")
+    require(not getattr(args, "equal", False) or args.mode in ("j","n","t","x",*TEAMS), "--equal applies to j, n, t, x, z16, 24, ab, r, m1, m2 and u")
     require(not getattr(args, "solo", False) or args.mode == "t", "--solo applies to t only")
     if args.mode in PLAIN_MODES:
         n, single = PLAIN_MODES[args.mode]
@@ -659,7 +663,7 @@ def lane_mode(args, plain, features):
     if args.mode in ("m","j","n","t","x",*TEAMS):
         require(plain and args.b1 in ("auto", "neon") and args.n == 32
                 and not args.ref_prep and not args.ref_head,
-                "m, j, n, t, x, z16, 24, ab, r, m1 and m2 require a 32-token limit, plain NEON and default preparation")
+                "m, j, n, t, x, z16, 24, ab, r, m1, m2 and u require a 32-token limit, plain NEON and default preparation")
         return "fixed"
     if args.mode == "k":
         require(plain and args.b1 == "auto" and args.n == 32 and "sve2" in features,
@@ -734,7 +738,8 @@ def run(args):
     if args.mode == "x":
         print("FAST3 B1, no lookup. Post-run STREAM and HOT checks excluded from decode.", flush=True)
     if args.mode in MTP_MODES:
-        desc = "sample pairs every third eligible round" if args.mode == "m2" else "high-confidence pairs only"
+        desc = {"m2": "sample pairs every third eligible round", "m1": "high-confidence pairs only",
+                "u": "4 warm + 6 single controls + continuous pairs. PAIRED excludes controls."}[args.mode]
         print("MTP 12+12 CPU, 1 extra candidate, full target verification,", desc, flush=True)
     elif args.mode == "r":
         print("RELAY 12+12 CPU only. Baseline decode, then first-loop proposals and paired projection replay. MODEL is an estimate.", flush=True)
@@ -744,7 +749,8 @@ def run(args):
         print("AB 12+12. MATCH compares v0.1.8 path and v0.1.11 prefix path after four warm-up tokens. RATE is mixed.", flush=True)
     if args.mode == "24":
         print("Prefix kernels only. RATE = steady, PLAIN = full decode. Use ab for MATCH.", flush=True)
-    for key in [BIN, MAIN] + ([T32] if args.mode in ("t","x",*TEAMS) else []) + ([MTP] if args.mode in MTP_MODES else []) + ([] if plain else [DRAFT]) + ([COARSE] if args.fast else []):
+    checkpoint = MTP2 if args.mode == "u" else MTP
+    for key in [BIN, MAIN] + ([T32] if args.mode in ("t","x",*TEAMS) else []) + ([checkpoint] if args.mode in MTP_MODES else []) + ([] if plain else [DRAFT]) + ([COARSE] if args.fast else []):
         install(key, args.hf)
     timeout = 45 if smoke else (120 if ctx <= 2048 else 180)
     with tempfile.NamedTemporaryFile(dir=HOME) as f:
@@ -765,7 +771,9 @@ def run(args):
             if args.mode in TEAMS:
                 env["NB_TEAM"] = "1"
             if args.mode in MTP_MODES:
-                env["NB_MTP"] = str(HOME / MTP)
+                env["NB_MTP"] = str(HOME / checkpoint)
+                if args.mode == "u":
+                    env["NB_CONTINUOUS"] = "1"
                 if args.mode == "m2":
                     env["NB_MTP_TRIAL"] = "1"
             if args.mode == "r":
@@ -811,9 +819,9 @@ def interrupted(sig, frame):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", nargs="?", default="info", choices=["info","i","s","d","8","16","f",*PLAIN_MODES],
-                   help="f is 16 --fast, k compares NEON/SVE2, m profiles decode, j fused G256, n adds lookup, t uses T32 and lookup, x runs fast T32 with checks, 24 runs the optimized path, ab compares old/new at 12+12, z16 runs 8+8, r probes cross-position sharing at 12+12, m1 runs gated MTP, m2 measures complete paired verification")
+                   help="f is 16 --fast, k compares NEON/SVE2, m profiles decode, j fused G256, n adds lookup, t uses T32 and lookup, x runs fast T32 with checks, 24 runs the optimized path, ab compares old/new at 12+12, z16 runs 8+8, r probes cross-position sharing at 12+12, m1 runs gated MTP, m2 samples paired verification, u runs continuous pairs with the second head skipped on rejection")
     p.add_argument("--solo", action="store_true", help="t only, disable history proposals")
-    p.add_argument("--equal", action="store_true", help="j/n/t/x/z16/24/ab/r/m1/m2, keep 50:50 row and page placement")
+    p.add_argument("--equal", action="store_true", help="j/n/t/x/z16/24/ab/r/m1/m2/u, keep 50:50 row and page placement")
     p.add_argument("--system-pages", action="store_true", help="retain the system THP policy on dual-node repack buffers")
     p.add_argument("--hf", action="store_true", help="fetch whole weights from Hugging Face")
     p.add_argument("--single", action="store_true", help="place all workers on node 0")

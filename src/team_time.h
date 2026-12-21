@@ -43,10 +43,11 @@ static void detail(const char *label,nb_worker *workers,int count){
         }
     }
     const double ffn=cost[NB_UP]+cost[NB_DOWN],at=cost[NB_QO]+cost[NB_ATTN]+cost[NB_KV];
-    fprintf(stderr,"BLOCK %s ms/t ffn=%.3f attn_path=%.3f head=%.3f rest=%.3f n=%d\n",
-        label,ffn,at,cost[NB_HEAD],cost[NB_OTHER],count);
-    fprintf(stderr,"SYNC %s included_ms/t ffn=%.3f attn_global=%.3f kv_local=%.3f other=%.3f ffn_work_A=%.3f B=%.3f\n",
-        label,wait[NB_UP]+wait[NB_DOWN],wait[NB_QO]+wait[NB_ATTN]+wait[NB_KV],
+    const char *unit=n2::continuous?"ms/round":"ms/t";
+    fprintf(stderr,"BLOCK %s %s ffn=%.3f attn_path=%.3f head=%.3f rest=%.3f n=%d\n",
+        label,unit,ffn,at,cost[NB_HEAD],cost[NB_OTHER],count);
+    fprintf(stderr,"SYNC %s included_%s ffn=%.3f attn_global=%.3f kv_local=%.3f other=%.3f ffn_work_A=%.3f B=%.3f\n",
+        label,unit,wait[NB_UP]+wait[NB_DOWN],wait[NB_QO]+wait[NB_ATTN]+wait[NB_KV],
         local,wait[NB_OTHER]+wait[NB_HEAD],active[0][NB_UP]+active[0][NB_DOWN],active[1][NB_UP]+active[1][NB_DOWN]);
     // A full fused group has a last internal barrier before DOWN or O.
     // Include local group waits only in SYNC, not in the QKV work estimate.
@@ -59,10 +60,16 @@ static void detail(const char *label,nb_worker *workers,int count){
             mid[NB_UP],outer[NB_UP],mid[NB_QO],outer[NB_QO]);
     }
 }
-static void report(int rounds,int done,Run& r){
+static void report(int rounds,int done,Run& r,int pairs){
     fprintf(stderr,"TEAM width=%d groups=%u/%d heads_per_cpu=%d q_A=%d early=%u private=%u\n",
         n2::width,n2::grouped.load(),44*rounds,48/n2::width,n2::cut(6144),
         n2::early.load(),n2::priv_ffn.load());
+    if(n2::continuous){
+        // The final single-row tail is excluded from both operator controls.
+        detail("B1",pairs?nb_alt:nb_workers,std::min(6,rounds-4));
+        detail("B2",nb_workers,pairs);
+        return;
+    }
     // If EOS ends a sequence, its graph was executed but it was not emitted.
     if(rounds>done&&done>=4)++r.measured[variant(done)];
     detail("base",nb_workers,r.measured[0]);

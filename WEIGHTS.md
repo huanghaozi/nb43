@@ -40,6 +40,11 @@ This is an unofficial quantized derivative. The target, draft and optional low-r
 
 ## 可选的轻量 MTP 预测头
 
-[程序同版本的发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.13)提供 `mtp-v1.bin`，共 4,351,130 字节，SHA-256 为 `8c46a43dba80a133755b3a2691a770b54b94145f22800ed52514dc97da7362c7`。
+[v0.1.13 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.13)提供 `mtp-v1.bin`，共 4,351,130 字节，SHA-256 为 `8c46a43dba80a133755b3a2691a770b54b94145f22800ed52514dc97da7362c7`。
 
 该预测头是独立训练的实验模型，使用 Nanbeige4.3-3B 的 T32 桌面回放作为教师。教师在脚本内的通用合成问题上生成序列，训练使用 78,977 个位置，留出 6,080 个位置选择训练轮次和置信门槛。权重与模型修改沿用 Apache-2.0 许可。未修改主模型的词表、采样或 T32 文件。只使用 `m1` 或 `m2` 才会额外下载此文件。原始权重清单不包含这一新增文件，校验和见 v0.1.13 的 SHA256SUMS-release.txt。
+
+
+### 连续验算用的第二版预测头
+
+[v0.1.14 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.14)提供 `mtp-v2.bin`，共 8,677,658 字节，SHA-256 为 `de75000c26f44edc1a753af0f7112a55ba8ffffe9811a1c595765227555bf836`。仅 `u` 使用，沿用上述教师、合成数据划分和 Apache-2.0 许可。训练时从 T32 临时 GGUF 的输入词向量和输出矩阵提取词表特征。导出时将投影折入小头的词表，推理时无需额外的教师权重。主模型、T32 和词表保持不变。

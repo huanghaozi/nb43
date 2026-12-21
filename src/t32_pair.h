@@ -39,13 +39,17 @@ static __attribute__((noinline)) void dot(int n,int m,const t32::Panel *p,
 // Pair contiguous groups of eight input channels before applying SMMLA.
 // Interleave the still-packed 32-bit fragments, sharing each ZIP across
 // both nibble extractions. No second copy or reordering of model weights.
-static __attribute__((noinline)) void mm(int n,int m,const t32::Panel *p,
-        const tfast::Input &first,const tfast::Input &second,float *f,float *s){
-    alignas(128) int8x16_t x[10752/32][4];
-    for(int i=0;i<n/32;i++){
-        for(int j=0;j<4;j++)
-            x[i][j]=vcombine_s8(vld1_s8(first.x[i]+j*8),vld1_s8(second.x[i]+j*8));
+struct alignas(128) Zipped {
+    int8x16_t x[10752/32][4];
+    void pack(const tfast::Input &a,const tfast::Input &b,int start,int len){
+        for(int k=start/32;k<(start+len)/32;k++)
+            for(int j=0;j<4;j++)
+                x[k][j]=vcombine_s8(vld1_s8(a.x[k]+j*8),vld1_s8(b.x[k]+j*8));
     }
+};
+static __attribute__((noinline)) void packed(int n,int m,const t32::Panel *p,
+        const tfast::Input &first,const tfast::Input &second,float *f,float *s,const Zipped &in){
+    const auto &x=in.x;
     for(int i=0;i<m;i+=8){
         float32x4_t af[2]={},as[2]={};
         for(int k=0;k<n/32;k++,p++){
@@ -78,5 +82,10 @@ static __attribute__((noinline)) void mm(int n,int m,const t32::Panel *p,
         vst1q_f32(f+i,af[0]);vst1q_f32(f+i+4,af[1]);
         vst1q_f32(s+i,as[0]);vst1q_f32(s+i+4,as[1]);
     }
+}
+static void mm(int n,int m,const t32::Panel *p,const tfast::Input &a,const tfast::Input &b,float *f,float *s){
+    Zipped in;
+    in.pack(a,b,0,n);
+    packed(n,m,p,a,b,f,s,in);
 }
 }

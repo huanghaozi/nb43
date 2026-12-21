@@ -69,6 +69,7 @@ int main(){
                 assert(r.start==next && r.len>=32 && r.len%8==0);
                 if(i==n/2)assert(next==n2::cut(m));
                 if(m==10752)assert(r.len%32==0&&r.len<=768);
+                if(n==24&&m==166144)assert(r.len<=7168);
                 if(m==6144)assert(r.len==6144/n&&r.start/768==i/(n/8));
                 next+=r.len;
             }

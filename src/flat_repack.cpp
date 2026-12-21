@@ -4778,9 +4778,21 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
                     const auto *x=(const char*)src0->data+first*nb01;
                     if(ne11>=4)gemm<BLOC_TYPE,INTER_SIZE,NB_COLS,PARAM_TYPE>(ne00,
                         (float*)dst->data+first,nb1/nb0,x,wdata,ne11-ne11%4,len);
-                    for(int j=ne11-ne11%4;j<ne11;j++)
+                    for(int j=ne11-ne11%4;j<ne11;j++){
                         gemv<BLOC_TYPE,INTER_SIZE,NB_COLS,PARAM_TYPE>(ne00,
                           (float*)((char*)dst->data+j*nb1)+first,ne01,x,wdata+j*nbw1,1,len);
+                        if(!j&&ne11==2&&ne01==166144&&nth==24&&n2::candidate>=0){
+                            n2::nb_local_choice((const float*)dst->data,slot,first,len);
+                            ggml_barrier(params->threadpool);
+                            if(n2::nb_reject_second()){
+                                if(!ith)n2::skipped_head=true;
+                                // ggml can still copy both output rows. Never
+                                // expose stale logits on the discarded row.
+                                memset((char*)dst->data+nb1+first*sizeof(float),0,len*sizeof(float));
+                                break;
+                            }
+                        }
+                    }
                 }
                 return;
             }

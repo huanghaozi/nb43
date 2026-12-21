@@ -86,6 +86,7 @@ static void add(Params *p,Tensor *z,n2::Rows r){
 // One graph executor, two lifetimes. A worker can start packing DOWN
 // before other workers finish reading the gate activation.
 static tfast::Input main_in,down_in,main_second,down_second;
+static tpair::Zipped main_zip,down_zip;
 static shard::Jobs gate_jobs,down_jobs,output_jobs;
 alignas(128) static unsigned char down[2*10752/32*34];
 static void pack(Tensor *x,void *q,n2::Rows r,tfast::Input& input){
@@ -98,6 +99,12 @@ static void pack(Tensor *x,void *q,n2::Rows r,tfast::Input& input){
             quant((const float*)x->data+r.start+i*x->ne[0],tmp,r.len);
             auto &dst=i==0?input:(&input==&main_in?main_second:down_second);
             tfast::prepare(dst,tmp,r.start,r.len,r.start/32);
+        }
+        // Pack each pair once in disjoint Q8 blocks. The existing prepare
+        // and down barriers publish these for every projection on that input.
+        if(n2::continuous&&x->ne[1]==2){
+            const bool main=&input==&main_in;
+            (main?main_zip:down_zip).pack(input,main?main_second:down_second,r.start,r.len);
         }
         return;
     }
@@ -122,7 +129,10 @@ static n2::Rows project(Params *p,Tensor *y,const void *q){
         auto &x=q==p->wdata?main_in:down_in;
         auto *out=(float*)y->data+r.start;
         if(y->ne[1]==2){
-            tpair::mm(n,r.len,w,x,q==p->wdata?main_second:down_second,out,out+m);
+            const bool main=q==p->wdata;
+            auto &y2=main?main_second:down_second;
+            if(n2::continuous)tpair::packed(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
+            else tpair::mm(n,r.len,w,x,y2,out,out+m);
             if(!r.start)n2::both++;
         }else{
             tfast::dot(n,r.len,w,x,out);

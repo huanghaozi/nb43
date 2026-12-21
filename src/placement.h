@@ -28,7 +28,13 @@ inline std::atomic<unsigned long> prep1{},prep8{},verified8{},paired{};
 inline bool parallel_prep,paired_head,lane_weights,lane_trial,measure;
 inline bool tuned,skew;
 inline const char *three;
-inline bool mtp,trial_mtp;
+inline bool mtp,trial_mtp,continuous;
+// For an active two-row verification graph only. Negative IDs disable
+// the shortcut during prefill, warmup and ordinary one-row decoding.
+inline int candidate=-1;
+inline bool skipped_head;
+extern "C" void nb_local_choice(const float *logits,int slot,int first,int len);
+extern "C" bool nb_reject_second();
 inline bool relay_test,reuse,fast3,team,dual_opt,crosscheck,stream,flow;
 inline std::atomic<unsigned> prefix_ffn{},helper_q{},fast_norm{},guard_norm{};
 inline std::atomic<unsigned> early{},priv_ffn{};
@@ -98,6 +104,8 @@ inline bool configure(int n){
     three=getenv("NB_T32");
     mtp=getenv("NB_MTP")!=nullptr;
     trial_mtp=mtp&&getenv("NB_MTP_TRIAL")!=nullptr;
+    continuous=mtp&&getenv("NB_CONTINUOUS")!=nullptr;
+    if(continuous&&trial_mtp)return false;
     reuse=mtp||getenv("NB_REUSE")!=nullptr;
     fast3=getenv("NB_FAST3")!=nullptr;
     team=getenv("NB_TEAM")!=nullptr;

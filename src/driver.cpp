@@ -244,10 +244,12 @@ struct Penalty {
             ids[j]=llama_token(row[pred]);
         }
     }
-    void apply(float *a,const llama_tokens& ids)const{
+    void apply(float *a,const llama_tokens& ids,int first=0,int end=INT32_MAX)const{
         if(rp==1 && freq==0)return;
         llama_token seen[520];int n=0;
         auto visit=[&](llama_token id){
+            if(id<first||id>=end)return;
+            id-=first;
             for(int k=0;k<n;k++)if(seen[k]==id){a[id]-=freq;return;}
             seen[n++]=id;
             a[id]=scale(a[id],rp)-freq;
