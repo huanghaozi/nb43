@@ -10,6 +10,8 @@ struct Round {
     double propose=0,enter=0,leave=0,emit=0;
     double ms=0,gap=0,skew=0,head=0,graph=0;
     int cpu=-1,valid=0,heads=0;
+    double ffn=0,attention=0,norm=0,head0=0;
+    int stages=0;
     long switches=0,minor=0,major=0,sys_us=0;
     char result='?';
 };
@@ -37,6 +39,10 @@ struct Trace {
             double gap=std::max(0.,(double(s.stop-s.start)-double(s.used))*1.e-6);
             if(t.cpu<0||gap>t.gap){t.gap=gap;t.cpu=n2::cores[n2::rank(i,24)];}
         }
+        const auto &lane=nb_spans[0];
+        t.stages=lane.stages;
+        t.ffn=lane.ffn*1.e-6;t.attention=lane.attention*1.e-6;t.norm=lane.norm*1.e-6;
+        if(lane.head_start&&lane.head_end>=lane.head_start)t.head0=(lane.head_end-lane.head_start)*1.e-6;
         t.skew=(last-first)*1.e-6;t.graph=(end-first)*1.e-6;
         // ggml_time_us and nb_now both use CLOCK_MONOTONIC on Linux.
         t.propose=(call-tick)*.001;
@@ -76,13 +82,20 @@ struct Trace {
             // interval. Report their peaks separately, never sum as latency.
             for(int slow=0;slow<=1;slow++){
                 int count=0;long minor=0,major=0,invol=0;
-                double elapsed=0,peak=0,sys=0;
+                double elapsed=0,peak=0,sys=0,ffn=0,attn=0,rms=0,lm=0,other=0;
+                int stages=0;
                 for(int i=0;i<n;++i){
                     const Round& a=r[i];
                     if((a.ms>40.)!=slow)continue;
                     count++;minor+=a.minor;major+=a.major;invol+=a.switches;
                     elapsed+=a.ms;peak+=a.gap;sys+=a.sys_us*.001;
+                    ffn+=a.ffn;attn+=a.attention;rms+=a.norm;lm+=a.head0;stages+=a.stages;
+                    other+=a.graph-(a.ffn+a.attention+a.norm+a.head0);
                 }
+                if(count&&n2::run20)
+                    fprintf(stderr,"ROUTE %s n=%d pair=%.3f ffn=%.3f attn=%.3f rms=%.3f head=%.3f rest=%.3f stages=%d/%d\n",
+                        slow?"gt40":"le40",count,elapsed/count,ffn/count,attn/count,rms/count,lm/count,
+                        other/count,stages,88*count);
                 if(count)fprintf(stderr,"STALL %s n=%d mean_ms=%.3f minor=%ld major=%ld invol=%ld avg_max_gap=%.3f avg_max_sys=%.3f\n",
                     slow?"gt40":"le40",count,elapsed/count,minor,major,invol,peak/count,sys/count);
             }

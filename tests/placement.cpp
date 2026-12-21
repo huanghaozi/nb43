@@ -25,6 +25,33 @@ static bool no_huge(void *p){
 }
 
 int main(){
+    constexpr size_t chunk=2UL<<20;
+    assert(!nbpages::interior(UINTPTR_MAX-9,chunk,chunk).hi);
+    assert(!nbpages::interior(1,chunk,0).hi);
+    assert(!nbpages::interior(1,chunk,123).hi);
+    for(size_t offset:{0UL,64UL,4096UL,chunk-64}){
+        const uintptr_t begin=chunk+offset;
+        for(size_t n:{1UL,chunk-1,chunk,chunk+1,7*chunk+128}){
+            const auto r=nbpages::interior(begin,n,chunk);
+            if(!r.hi)assert((begin+chunk-1)/chunk>=(begin+n)/chunk);
+            else{
+                assert(r.lo>=begin&&r.hi<=begin+n&&r.lo<r.hi);
+                assert(!(r.lo%chunk||r.hi%chunk));
+                assert(r.lo-begin<chunk&&begin+n-r.hi<chunk);
+            }
+        }
+    }
+    nbpages::Plan local;
+    local.setup(false,false);
+    assert(!local.granule&&!local.policy&&!local.policy_error);
+    local.setup(true,true);
+    assert(local.policy||local.policy_error);
+    printf("task_local=%d errno=%d pmd=%zu\n",local.policy,local.policy_error,local.granule);
+    if(local.policy==1){
+        nbpages::Plan again;
+        again.setup(true,false);
+        assert(again.policy==-1);
+    }
     const size_t page=sysconf(_SC_PAGESIZE),size=page*32;
     auto *p=(unsigned char*)mmap(nullptr,size,PROT_READ|PROT_WRITE,MAP_ANONYMOUS|MAP_PRIVATE,-1,0);
     assert(p!=MAP_FAILED);
@@ -43,6 +70,17 @@ int main(){
     printf("MPOL_LOCAL %u/%u errno %d\n",n2::policy_ok,n2::policy_calls,n2::policy_error);
     assert(no_huge(p+page) && no_huge(p+size-2*page));
     assert(no_huge(p)==was_left && no_huge(p+size-1)==was_right);
+    // Use a smaller synthetic granule here to exercise an unaligned
+    // shard boundary without actually asking for a large allocation.
+    nbpages::Plan hint;
+    hint.granule=4*page;
+    uintptr_t start=(uintptr_t)p+page,end=(uintptr_t)p+size-page;
+    uintptr_t split=(uintptr_t)p+15*page+55;
+    hint.advise(start,split);hint.advise(split,end);
+    assert(hint.requested&&hint.hinted==hint.requested);
+    assert(no_huge((void*)split));
+    assert(!no_huge((void*)nbpages::interior(start,split-start,hint.granule).lo));
+    assert(!no_huge((void*)nbpages::interior(split,end-split,hint.granule).lo));
     assert(p[1]==9 && p[size-1]==11 && p[4*page]==13);
     for(int n:{2,4,8,16}){
         for(int i=0;i<n;i++)assert(n2::rank((i+1)%n,n)==i);

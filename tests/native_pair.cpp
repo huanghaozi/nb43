@@ -6,11 +6,22 @@
 #include <thread>
 #include <cstdio>
 int main(){
+    // All 24 bits of an interleaved triple, including arbitrary
+    // neighbouring codes that must not leak through bit zero.
+    alignas(16) uint8_t a[16];
+    for(int i=0;i<16;i++)a[i]=i;
+    for(int i=0;i<(1<<24);i+=16){
+        auto u=vorrq_u8(vld1q_u8(a),vdupq_n_u8(i));
+        auto v=vdupq_n_u8(i>>8),w=vdupq_n_u8(i>>16);
+        auto d=t32::fourth(u,v,w),e=strip::middle(u,v,w);
+        assert(vminvq_u8(vceqq_u8(vshlq_n_u8(d,5),vshlq_n_u8(e,4)))==255);
+        assert(vminvq_u8(vceqq_s8(t32::hi(vshlq_n_u8(d,2)),t32::hi(vshlq_n_u8(e,1))))==255);
+    }
     unsigned seed=74;
     auto rnd=[&](){return seed=seed*1664525u+1013904223u;};
     int tested=0;
     for(int n:{3072,6144,10752}){
-        constexpr int rows=32;
+        constexpr int rows=128;
         int k=n/32,pitch=34*k;
         std::vector<t32::Panel> a(rows/8*k);
         for(auto &p:a){
@@ -52,10 +63,16 @@ int main(){
         memset(out,0,sizeof(out));
         strip::run(n,rows,b.data(),tile,out,out+rows);
         assert(!memcmp(ref,out,sizeof(ref)));
+        memset(out,0,sizeof(out));
+        strip::run(n,rows,b.data(),tile,out,out+rows,true);
+        assert(!memcmp(ref,out,sizeof(ref)));
         // Split through the same 8-row boundary used on NUMA workers.
         memset(out,0,sizeof(out));
         for(int i=0;i<rows;i+=8)
             strip::run(n,8,b.data()+i/8*k,tile,out+i,out+rows+i);
+        assert(!memcmp(ref,out,sizeof(ref)));
+        for(int i=0;i<rows;i+=8)
+            strip::run(n,8,b.data()+i/8*k,tile,out+i,out+rows+i,true);
         assert(!memcmp(ref,out,sizeof(ref)));
         tfast::dot(n,rows,a.data(),u,ref);
         tpair::single(n,rows,b.data(),u,out);

@@ -186,13 +186,31 @@ class Test(unittest.TestCase):
             self.assertIn("cap_pair_ms=29.46",text)
             self.assertIn("FOLD distributed=2210",text)
             self.assertIn("over_ms=+101.76",text)
-        for flag in ("base","v3"):
+        for flag in ("base","v3","previous","old_pair","old_pages"):
             a = SimpleNamespace(mode="go", plain=False, single=False, fast=False)
             setattr(a,flag,True)
             with self.assertRaises(RuntimeError):
                 b.configuration(a)
             a.mode="run"
             self.assertEqual(b.configuration(a),(24,False,True))
+
+    def test_long_check(self):
+        lines = ["PLAIN net=96 all=2.39 eos=0","MTP top1=21/74",
+                 "VERIFY pairs=74 single=1 pair_ms=31.8 single_ms=36",
+                 "DIGEST abcd","LIVE rounds=75","SCHED graph_ms=31 mean_max_gap_ms=0.68",
+                 "POLICY local=1/1", "NUMA local=1240 sampled=1240",
+                 "PAGES pins=24/24 huge_KiB=1204224", "REGION task_local=1",
+                 "ROUTE le40 n=74", "STALL le40 n=74", "SPAN first=1 last=33"]
+        with patch("builtins.print") as out:
+            self.assertTrue(b.repeat_report([lines]*3,96))
+            for part in ("ROUTE le40","REGION task_local","anon_huge_KiB=1204224","SPAN first=1","all_gt40=1"):
+                self.assertIn(part,str(out.call_args_list))
+            self.assertFalse(b.repeat_report([["PLAIN net=32 all=0.72 eos=0", *lines[1:]]]*3,96))
+            with self.assertRaises(RuntimeError):
+                b.repeat_report([lines]*3)
+        for flags in (dict(previous=True,old_pair=True),dict(base=True,old_pages=True),dict(base=True,previous=True)):
+            with self.assertRaises(RuntimeError):
+                b.configuration(SimpleNamespace(mode="run",plain=False,single=False,fast=False,**flags))
 
     def test_run(self):
         args = SimpleNamespace(mode="run", plain=False, single=False, fast=False, no_policy=True,

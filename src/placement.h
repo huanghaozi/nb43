@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <cerrno>
 #include <atomic>
+#include "region_pages.h"
 namespace n2 {
 inline int cores[24], width, dual, nodes[2];
 inline std::atomic<unsigned long> matrices{}, samples{}, local{}, b1{}, b8{};
@@ -19,7 +20,8 @@ struct Counts { unsigned long local=0, sampled=0; };
 inline Counts placed[3];
 inline unsigned long advice_ok, advice_calls;
 inline int advice_error;
-inline bool small_pages,run18,run19,no_policy;
+inline bool small_pages,run18,run19,no_policy,run20,fast_pair;
+inline nbpages::Plan pages;
 inline std::atomic<unsigned> reduced{},norm_pack{},paired_kv{},angle_reuse{},angle_build{};
 inline unsigned policy_ok,policy_calls;
 inline int policy_error;
@@ -117,7 +119,9 @@ inline bool configure(int n){
     front=live&&!getenv("NB_NO_FRONT");
     run18=getenv("NB_RUN18")!=nullptr;
     run19=getenv("NB_RUN19")!=nullptr;
-    if(run19&&!run18)return false;
+    run20=getenv("NB_RUN20")!=nullptr;
+    if((run20&&!run19)||(run19&&!run18))return false;
+    fast_pair=run20&&!getenv("NB_OLD_PAIR");
     no_policy=getenv("NB_NO_POLICY")!=nullptr;
     if(run18&&(!front||!joint||width!=24))return false;
     if((joint&&!native_pair)||(live&&!joint))return false;
@@ -141,6 +145,7 @@ inline bool configure(int n){
     if(tuned && (measure||strcmp(getenv("NB_LANE"),"fixed")||getenv("NB_FLAT_ASSERT")))return false;
     lane_trial=lane_weights&&!strcmp(getenv("NB_LANE"),"trial");
     if(lane_weights&&(!getenv("NB_PLAIN")||!getenv("NB_FLAT")))return false;
+    if(run20&&!getenv("NB_OLD_PAGES"))pages.setup(!no_policy,small_pages);
     fprintf(stderr,"PLAN workers=%d split=%d first=%d mid=%d\n",width,dual,cores[0],cores[width/2]);
     return true;
 }
@@ -201,6 +206,9 @@ inline void touch(void *buffer,size_t bytes,Region kind,int m=0){
     for(int g=0;g<2;g++){
         bind(cores[g*(width/2)]);
         uintptr_t l=base+(g?split:0),r=base+(g?bytes:split);
+        // The parent buffer is MADV_NOHUGEPAGE. Re-enable only complete
+        // aligned spans whose first writer and readers share one node.
+        if(run20&&kind!=SCALES)pages.advise(l,r);
         for(uintptr_t q=(l+page-1)&~(page-1);q<r;q+=page)
             *reinterpret_cast<volatile uint8_t*>(q)=0;
     }
@@ -221,6 +229,8 @@ inline void touch(void *buffer,size_t bytes,Region kind,int m=0){
 #endif
 }
 inline void summary(){
+    if(run20)fprintf(stderr,"REGION task_local=%d errno=%d pmd_KiB=%zu hint_MiB=%zu/%zu hint_errno=%d fast_pair=%d\n",
+        pages.policy,pages.policy_error,pages.granule>>10,pages.hinted>>20,pages.requested>>20,pages.hint_error,int(fast_pair));
     if(run19)fprintf(stderr,"FOLD distributed=%u packed=%u shared_kv=%u rope_reuse=%u rope_build=%u\n",
         reduced.load(),norm_pack.load(),paired_kv.load(),angle_reuse.load(),angle_build.load());
     if(run18)fprintf(stderr,"POLICY local=%u/%u errno=%d joint_pack=%u private_ffn=%u\n",

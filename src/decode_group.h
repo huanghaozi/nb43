@@ -29,6 +29,7 @@ extern "C" void nb_relay_capture(ggml_tensor *v){
 #include "norm32.h"
 #include "residual_norm.h"
 extern "C" int nb_live_enabled(void){return n2::live;}
+extern "C" int nb_route_enabled(void){return n2::run20;}
 extern "C" int nb_joint_enabled(void){return n2::joint;}
 extern "C" int nb_prefix_enabled(void){return n2::flow;}
 #include "shard_jobs.h"
@@ -171,7 +172,7 @@ static n2::Rows project(Params *p,Tensor *y,const void *q){
             const bool main=q==p->wdata;
             auto &y2=main?main_second:down_second;
             if(n2::native_pair){
-                if(n2::run18)strip::run(n,r.len,w,main?strip_main:strip_down,out,out+m);
+                if(n2::run18)strip::run(n,r.len,w,main?strip_main:strip_down,out,out+m,n2::fast_pair);
                 else tpair::packed<true>(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
                 if(!r.start)n2::native_mm++;
             }else if(n2::continuous)tpair::packed(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
@@ -295,8 +296,8 @@ static void private_pair(Params *p,Tensor *gate,Tensor *up,Tensor *d){
     alignas(128) float a[2][480],b[2][480],s[2][480];
     auto g=(const t32::Panel*)gate->src[0]->data+r.start/8*96;
     auto u=(const t32::Panel*)up->src[0]->data+r.start/8*96;
-    strip::dual<3072>(r.len,g,strip_main,a[0],a[1]);
-    strip::dual<3072>(r.len,u,strip_main,b[0],b[1]);
+    strip::select<3072>(n2::fast_pair,r.len,g,strip_main,a[0],a[1]);
+    strip::select<3072>(n2::fast_pair,r.len,u,strip_main,b[0],b[1]);
     hint_ffn(p,d);
     for(int j=0;j<2;j++)ggml_vec_swiglu_f32(r.len,s[j],a[j],b[j]);
     strip::pack(strip_down,r.start,r.len,s[0],s[1]);

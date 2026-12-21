@@ -87,7 +87,7 @@ static void piece(Tensor *y,int row,int len,bool stream){
     if(y->ne[1]==2){
         float *dst=(float*)y->data+row;
         if(n2::native_pair){
-            if(n2::run18)strip::dual<3072>(len,w,strip_main,dst,dst+y->ne[0]);
+            if(n2::run18)strip::select<3072>(n2::fast_pair,len,w,strip_main,dst,dst+y->ne[0]);
             else tpair::packed<true>(3072,len,w,main_in,main_second,dst,dst+y->ne[0],main_zip);
             if(!row)n2::native_mm++;
         }else if(n2::continuous)tpair::packed(3072,len,w,main_in,main_second,dst,dst+y->ne[0],main_zip);

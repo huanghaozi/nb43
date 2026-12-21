@@ -44,6 +44,9 @@ replace(loop, """    const int nb_mode = (params.nth == 16 || params.nth == 24) 
     struct nb_span *nb_span = nb_mode == NB_TUNE && params.nth == 24 && nb_joint_enabled()
         ? &nb_spans[state->ith] : NULL;
     if (nb_span) { nb_clear_partial(); nb_span_begin(nb_span); }
+    // Sample one lane from graph entry through each publishing barrier.
+    // No worker timer on the critical path of individual dot products.
+    const bool nb_route = nb_span && !state->ith && nb_route_enabled();
     int nb_packed_idx = -1;
 """ + loop)
 # Restore the pool's own final rendezvous, including no-op/abort paths.
@@ -53,6 +56,10 @@ source = source[:idx] + "\n    if (nb_span) nb_span_end(nb_span);\n    nb_dual_i
 replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);",
         """        bool nb_head = nb_span && node->op == GGML_OP_MUL_MAT && node->ne[0] == 166144;
         if (nb_head) nb_span->head_start = nb_now();
+        const int nb_part_id = nb_route ? nb_class(node) : NB_OTHER;
+        const bool nb_read_stage = nb_route && (nb_part_id == NB_UP || nb_part_id == NB_QO ||
+                node->op == GGML_OP_RMS_NORM);
+        const uint64_t nb_mark = nb_read_stage ? nb_now() : 0;
         uint64_t begin = 0;
         if (nb_mode == NB_TRACE || nb_mode == NB_TEAM_TRACE || nb_mode == NB_DUAL_TRACE) {
             nb_current = &(nb_dual ? nb_alt : nb_workers)[state->ith].part[nb_class(node)];
@@ -96,6 +103,13 @@ replace(edge, """        if (nb_head) nb_span->head_end = nb_now();
         nb_current = NULL;
         const uint64_t before_sync = record ? nb_now() : 0;
 """ + edge + """
+        if (nb_read_stage) {
+            uint64_t ns = nb_now() - nb_mark;
+            if (nb_part_id == NB_UP) nb_span->ffn += ns;
+            else if (nb_part_id == NB_QO) nb_span->attention += ns;
+            else nb_span->norm += ns;
+            if (nb_part_id == NB_UP || nb_part_id == NB_QO) nb_span->stages++;
+        }
         if (record) {
             const uint64_t finish = nb_now();
             record->total += finish - begin;

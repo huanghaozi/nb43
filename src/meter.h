@@ -6,6 +6,8 @@
 // Written only by worker ith and published by the final graph barrier.
 struct __attribute__((aligned(128))) nb_span {
     uint64_t start,stop,head_start,head_end,used;
+    uint64_t ffn,attention,norm;
+    int stages;
     long involuntary,minor,major,system_us;
     int valid;
 };
@@ -20,6 +22,7 @@ extern struct nb_worker nb_workers[24],nb_alt[24];
 extern struct nb_span nb_spans[24];
 int nb_joint_enabled(void);
 int nb_live_enabled(void);
+int nb_route_enabled(void);
 void nb_clear_partial(void);
 void nb_dual_wait(int ith);
 int nb_stage_now(void);
@@ -46,6 +49,8 @@ static inline void nb_span_begin(struct nb_span *s){
     struct timespec t;
     struct rusage u;
     s->head_start=s->head_end=0;
+    s->ffn=s->attention=s->norm=0;
+    s->stages=0;
     s->valid=!getrusage(RUSAGE_THREAD,&u)&&!clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t);
     if(s->valid){
         s->used=(uint64_t)t.tv_sec*1000000000u+t.tv_nsec;

@@ -388,3 +388,21 @@ python tests/score_mtp.py audit/synth23-0.pt,audit/synth23-1.pt mtp-v3.bin heads
 | 另编短问答 | 1720/6014 | 2190/6014 | 3218 → 3038 |
 
 回放使用 GPU 生成的教师序列和 CPU 上的 FP32 预测头计算。不同设备、版本和随机训练可能造成差异。上述记录没有使用部署机的文本进行训练。不同题型的收益有差别。
+
+## v0.1.20 双位置投影和分片内存策略
+
+`NB_RUN20` 依赖 `NB_RUN19`。沿用 T32 原文件和 v0.1.19 的 MTP v4 文件。选项 `--previous` 不设置 `NB_RUN20`。另可用 `--old-pair` 或 `--old-pages` 单独恢复上版实现，保留分段计时。
+
+- `pair_strip.h` 从 a、b、c 的第 3、4 位恢复第四对权重。按位从零编号，把六位拼到第 1 至 6 位，让 b 无需移位。第二次 BIT 的掩码 0x61 用 c 左移两位后的零同时清掉第 0 位。先用同一对独立字节的低位和高位，再累加另两组，整数和的绝对值上界为 32 × 128 × 128。浮点缩放和 FMA 的顺序不变。顺序读取时在当前分片内向前 12 个面板发出流式提示，最后一个行块保留原边界约束。
+- `region_pages.h` 只在子进程当前内存策略为默认时尝试 [set_mempolicy](https://man7.org/linux/man-pages/man2/set_mempolicy.2.html) 的 MPOL_LOCAL。对权重缓冲区沿用原有的首次写入分工和 mbind。在内核报告的 PMD 粒度上，分片内部向内对齐的完整区间请求 [MADV_HUGEPAGE](https://docs.kernel.org/admin-guide/mm/transhuge.html)，两端、跨节点边界和未用空间不做此请求。透明大页由内核决定，可能增加装载期开销。没有改系统设置、申请固定大页池或强制页面迁移。无法设置时保留可用路径并报告状态。
+- `ROUTE` 在第 0 号图工作线程计时，FFN、注意力投影和 RMS 含相应的图节点发布屏障，词表使用该线程已有的起止时间。rest 取配对图总时间减四段耗时，包含线程启动偏差。按轮分组后用算术均值。配对图、线程最大时间缺口和内核态时间可能重叠。单位置收尾只计入整段，不进入分组。
+
+在构建目录内验证。令 `src` 指向仓库绝对路径。Linux 原生测试使用独立进程，检查分片边界、策略继承及小页回退。三位解包测试覆盖所有 2²⁴ 个字节三元组和 3 种输入维度。QEMU 用于核对输出，不用于评估目标机器的时间或页行为。
+
+```sh
+c++ -std=c++17 -O2 -I"$src/src" "$src/tests/placement.cpp" -o placement
+./placement
+./cxx -std=c++17 -O3 -static -I"$src/src" "$src/tests/native_pair.cpp" -o native_pair
+qemu-aarch64 -cpu neoverse-n2 ./native_pair
+python3 "$src/tests/launcher.py"
+```
