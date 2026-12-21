@@ -97,6 +97,11 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
     auto id=ids.back();
     bool eos=false;
     int done=0,warm_count=4;
+    // No restart or replay. A pair crossing a boundary stays together.
+    int window_start=0,windows=0;
+    int64_t window_time=generated;
+    struct Window {int start,end;int64_t us;} window[3]{};
+    int suffix_n=0,suffix_pairs=0;int64_t suffix_us=0;
     bool warm_recorded=false;
     nbteam::Run compare;
     while(done<limit&&!eos){
@@ -203,11 +208,19 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
         if(n2::mtp&&(n2::live||before>=4)){
             const int64_t finish=ggml_time_us();
             if(guess>=0){
+                if(n2::run18&&before>=10){
+                    suffix_n+=done-before;suffix_pairs++;suffix_us+=finish-tick;
+                }
                 stats.verified(finish-tick,done-before,hits!=old_hits,eos);
                 if(n2::joint)detail.record(finish-tick,hits!=old_hits,eos,tick,model_begin,logits_ready);
                 else if(n2::native_pair)costs.record(finish-tick,hits!=old_hits,eos);
             }
             else if(!eos&&(n2::live||!n2::continuous||before<10)){stats.singles++;stats.single+=finish-model_begin;}
+        }
+        if(n2::run18&&(done>=32*(windows+1)||done==limit||eos)&&done>window_start){
+            const int64_t now=ggml_time_us();
+            window[windows++]={window_start,done,now-window_time};
+            window_time=now;window_start=done;
         }
     }
     n2::candidate=-1;
@@ -243,6 +256,15 @@ static int greedy_control(llama_context *ctx,const llama_vocab* vocab,Penalty& p
             fprintf(stderr,"END2END prompt_ms=%.3f decode_ms=%.3f total_ms=%.3f first_out_ms=%.3f budget_ms=%.3f over_ms=%.3f\n",
                 (generated-start)*.001,sec*1000.,(generated-start)*.001+sec*1000.,
                 first?(first-start)*.001:-1.,25.*done,sec*1000.-25.*done);
+            if(n2::run18){
+                if(suffix_us>0)fprintf(stderr,"SUFFIX after=10 pairs=%d net=%d mean_ms=%.3f tps=%.3f\n",
+                    suffix_pairs,suffix_n,suffix_us*.001/suffix_pairs,1.e6*suffix_n/suffix_us);
+                for(int i=0;i<windows;i++){
+                    auto w=window[i];
+                    fprintf(stderr,"SPAN first=%d last=%d ms=%.3f tps=%.3f\n",
+                       w.start+1,w.end,w.us*.001,1.e6*(w.end-w.start)/std::max<int64_t>(w.us,1));
+                }
+            }
             if(warm_recorded&&done>warm_count&&last>warm)
                 fprintf(stderr,"RATE first_ms=%.2f warm_ms=%.2f steady_n=%d steady_ms=%.2f steady_tps=%.3f\n",
                   (first-generated)/1000.,(warm-generated)/1000.,done-warm_count,

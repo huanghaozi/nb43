@@ -33,8 +33,14 @@ int main(){
     n2::prepare_mapping(p+64,size-128);
     assert(!n2::advice_calls);
     n2::small_pages=true;
+    n2::run18=true;
     n2::prepare_mapping(p+64,size-128);
     assert(n2::advice_calls==1 && n2::advice_ok==1);
+    assert(n2::policy_calls==1 && (n2::policy_ok==1 || n2::policy_error));
+    n2::no_policy=true;
+    n2::prepare_mapping(p+64,size-128);
+    assert(n2::policy_calls==1);
+    printf("MPOL_LOCAL %u/%u errno %d\n",n2::policy_ok,n2::policy_calls,n2::policy_error);
     assert(no_huge(p+page) && no_huge(p+size-2*page));
     assert(no_huge(p)==was_left && no_huge(p+size-1)==was_right);
     assert(p[1]==9 && p[size-1]==11 && p[4*page]==13);

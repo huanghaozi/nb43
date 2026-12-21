@@ -19,7 +19,10 @@ struct Counts { unsigned long local=0, sampled=0; };
 inline Counts placed[3];
 inline unsigned long advice_ok, advice_calls;
 inline int advice_error;
-inline bool small_pages;
+inline bool small_pages,run18,no_policy;
+inline unsigned policy_ok,policy_calls;
+inline int policy_error;
+inline std::atomic<unsigned> pair_gate{},packed_pair{};
 inline std::atomic<unsigned> pin_seen{}, pin_ok{};
 // common_context_can_seq_rm() may execute a two-token graph on temporary
 // workers. Its main thread survives and must not consume our one-shot check.
@@ -111,6 +114,9 @@ inline bool configure(int n){
     joint=getenv("NB_JOINT")!=nullptr;
     live=getenv("NB_LIVE")!=nullptr;
     front=live&&!getenv("NB_NO_FRONT");
+    run18=getenv("NB_RUN18")!=nullptr;
+    no_policy=getenv("NB_NO_POLICY")!=nullptr;
+    if(run18&&(!front||!joint||width!=24))return false;
     if((joint&&!native_pair)||(live&&!joint))return false;
     if((continuous&&trial_mtp)||(native_pair&&!continuous))return false;
     reuse=mtp||getenv("NB_REUSE")!=nullptr;
@@ -146,6 +152,18 @@ inline void prepare_mapping(void *buffer,size_t bytes){
     if(base>UINTPTR_MAX-bytes)return;
     const uintptr_t lo=(base+mask)&~mask, hi=(base+bytes)&~mask;
     if(hi<=lo)return;
+    // Explicit local allocation on private repack pages. Retain first
+    // touch and fallback nodes. No migration, no process-wide policy.
+    if(run18&&!no_policy){
+        ++policy_calls;
+#if defined(SYS_mbind)
+        constexpr int local_mode=4; // Linux MPOL_LOCAL
+        if(!syscall(SYS_mbind,(void*)lo,hi-lo,local_mode,nullptr,0UL,0UL))++policy_ok;
+        else policy_error=errno;
+#else
+        policy_error=ENOSYS;
+#endif
+    }
     ++advice_calls;
     if(!madvise((void*)lo,hi-lo,MADV_NOHUGEPAGE))++advice_ok;
     else advice_error=errno;
@@ -200,6 +218,8 @@ inline void touch(void *buffer,size_t bytes,Region kind,int m=0){
 #endif
 }
 inline void summary(){
+    if(run18)fprintf(stderr,"POLICY local=%u/%u errno=%d joint_pack=%u private_ffn=%u\n",
+        policy_ok,policy_calls,policy_error,packed_pair.load(),pair_gate.load());
     fprintf(stderr,"WORK pack1=%lu pack8=%lu checked=%lu head16=%lu pin_bad=0x%x\n",
             prep1.load(),prep8.load(),verified8.load(),paired.load(),pin_seen.load()&~pin_ok.load());
     fprintf(stderr,"NUMA touched=%lu local=%lu sampled=%lu direct_b1=%lu flat_b8=%lu\n",

@@ -330,3 +330,22 @@ qemu-aarch64 -cpu neoverse-n2 ./check-native
 ```
 
 同一模型、输入和生成上限下，先对比 `go` 和 `go --standard` 的 DIGEST、净输出数、EOS 及命中数。检查 `LIVE` 的 controls 为 0，优化版应看到 early 与 assist，标准版两项为零。96 个输出时按最多 96 轮分配统计记录。32 个输出时还可对照 `v` 的文本和 DIGEST，后者的配对区间不包含前十个输出。仿真仅用于检查实现，吞吐和 NUMA 放置需在实际硬件上测量。
+
+## v0.1.18 双列激活与权重页策略
+
+`src/pair_strip.h` 以 32 个通道为单位，每块由同一个线程生成两列 Q8 激活和对应尺度，按 SMMLA 的操作数顺序存放。两个位置从同一缓冲区读取每块四个 16 字节向量和尺度。3072、6144、10752 维投影分别实例化，权重预取地址限制在当前分片内。保留整数乘加、尺度换算和逐块浮点累加顺序。对双位置恢复分通道的准备屏障，所以 `early` 只统计剩余单位置的提前打包。
+
+只有当 gate、up 和 SwiGLU 的结果各只有一个使用者，且形状和别名检查通过时，线程才会把两列中间结果写入自己的临时数组，直接量化到 DOWN 输入的对应块。原有屏障完成发布。未满足条件时仍使用原有张量。主模型验收和 KV 回滚保持不变。
+
+对程序私有重排缓冲区内部的完整页，用 [mbind 的 MPOL_LOCAL](https://man7.org/linux/man-pages/man2/mbind.2.html) 显式设置本地分配，沿用既有的首次触页绑核。未请求页面迁移，未改系统开关。Linux 6.1 的 [调度器](https://github.com/torvalds/linux/blob/v6.1/kernel/sched/fair.c#L2802-L2806) 和 [内存策略判断](https://github.com/torvalds/linux/blob/v6.1/mm/mempolicy.c#L1697-L1717) 是这项对照的依据。能否降低实际扫描和慢轮耗时仍需在目标内核上核实。调用不受支持时打印错误码并继续，`--no-policy` 关闭本次新增策略，`--system-pages` 则同时跳过基础页提示和该策略。
+
+扩充了 `tests/pack.cpp` 和 `tests/native_pair.cpp`，用不相同的两列检查 Q8 码值与尺度，再逐位对照原内核和新内核的完整及单面板输出。下列命令在构建目录执行，`src` 为仓库绝对路径。
+
+```sh
+for unit in pack native_pair; do
+  ./cxx -std=c++17 -O3 -static -I"$src/src" "$src/tests/$unit.cpp" -Lbuild/ggml/src -lggml-cpu -lggml-base -o "$unit"
+  qemu-aarch64 -cpu neoverse-n2 "./$unit"
+done
+```
+
+`tests/placement.cpp` 检查私有页边界与关闭策略的路径。工作线程复用现有的 getrusage 边界采样，附带缺页和内核态时间，未逐算子插入计时。缺页计数不区分所有缺页来源，线程的时间缺口、内核态时间和图耗时相互重叠。

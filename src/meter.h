@@ -6,7 +6,7 @@
 // Written only by worker ith and published by the final graph barrier.
 struct __attribute__((aligned(128))) nb_span {
     uint64_t start,stop,head_start,head_end,used;
-    long involuntary;
+    long involuntary,minor,major,system_us;
     int valid;
 };
 enum nb_part { NB_UP,NB_DOWN,NB_QO,NB_KV,NB_HEAD,NB_ATTN,NB_OTHER,NB_PARTS };
@@ -49,6 +49,8 @@ static inline void nb_span_begin(struct nb_span *s){
     if(s->valid){
         s->used=(uint64_t)t.tv_sec*1000000000u+t.tv_nsec;
         s->involuntary=u.ru_nivcsw;
+        s->minor=u.ru_minflt;s->major=u.ru_majflt;
+        s->system_us=u.ru_stime.tv_sec*1000000L+u.ru_stime.tv_usec;
     }
     s->start=nb_now();
 }
@@ -60,6 +62,8 @@ static inline void nb_span_end(struct nb_span *s){
     if(s->valid){
         s->used=(uint64_t)t.tv_sec*1000000000u+t.tv_nsec-s->used;
         s->involuntary=u.ru_nivcsw-s->involuntary;
+        s->minor=u.ru_minflt-s->minor;s->major=u.ru_majflt-s->major;
+        s->system_us=u.ru_stime.tv_sec*1000000L+u.ru_stime.tv_usec-s->system_us;
     }
 }
 static _Thread_local struct nb_times *nb_current;

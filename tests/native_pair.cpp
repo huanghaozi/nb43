@@ -1,5 +1,6 @@
 // Compile for ARM64 with dot product, FP16 and I8MM. No model required.
 #include "t32_pair.h"
+#include "pair_strip.h"
 #include <cassert>
 #include <vector>
 #include <thread>
@@ -43,6 +44,19 @@ int main(){
         }
         tpair::packed<true>(n,rows,b.data(),u,v,out,out+rows,z);
         assert(!memcmp(ref,out,sizeof(ref)));
+        strip::Input tile{};
+        for(int i=0;i<k;i++){
+            memcpy(tile.block[i].x,z.x[i],64);
+            tile.block[i].d[0]=u.d[i];tile.block[i].d[1]=v.d[i];
+        }
+        memset(out,0,sizeof(out));
+        strip::run(n,rows,b.data(),tile,out,out+rows);
+        assert(!memcmp(ref,out,sizeof(ref)));
+        // Split through the same 8-row boundary used on NUMA workers.
+        memset(out,0,sizeof(out));
+        for(int i=0;i<rows;i+=8)
+            strip::run(n,8,b.data()+i/8*k,tile,out+i,out+rows+i);
+        assert(!memcmp(ref,out,sizeof(ref)));
         tfast::dot(n,rows,a.data(),u,ref);
         tpair::single(n,rows,b.data(),u,out);
         assert(!memcmp(ref,out,rows*sizeof(float)));
@@ -57,5 +71,5 @@ int main(){
         }
         tested+=rows*n;
     }
-    printf("PASS %d weights. SDOT, I8MM, short fallback and prefill match.\n",tested);
+    printf("PASS %d weights. SDOT, I8MM, paired strips, short fallback and prefill match.\n",tested);
 }

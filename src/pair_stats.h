@@ -10,7 +10,7 @@ struct Round {
     double propose=0,enter=0,leave=0,emit=0;
     double ms=0,gap=0,skew=0,head=0,graph=0;
     int cpu=-1,valid=0,heads=0;
-    long switches=0;
+    long switches=0,minor=0,major=0,sys_us=0;
     char result='?';
 };
 struct Trace {
@@ -32,6 +32,8 @@ struct Trace {
             }
             if(!s.valid)continue;
             ++t.valid;t.switches+=s.involuntary;
+            t.minor+=s.minor;t.major+=s.major;
+            t.sys_us=std::max(t.sys_us,s.system_us);
             double gap=std::max(0.,(double(s.stop-s.start)-double(s.used))*1.e-6);
             if(t.cpu<0||gap>t.gap){t.gap=gap;t.cpu=n2::cores[n2::rank(i,24)];}
         }
@@ -69,6 +71,24 @@ struct Trace {
         const auto &s=r[worst];
         fprintf(stderr,"TAIL round=%d result=%c ms=%.3f graph=%.3f head=%.3f start_skew=%.3f max_gap=%.3f cpu=%d invol=%ld\n",
             worst+1,s.result,s.ms,s.graph,s.head,s.skew,s.gap,s.cpu,s.switches);
+        if(n2::run18){
+            // A worker gap or kernel CPU time can overlap the same wall
+            // interval. Report their peaks separately, never sum as latency.
+            for(int slow=0;slow<=1;slow++){
+                int count=0;long minor=0,major=0,invol=0;
+                double elapsed=0,peak=0,sys=0;
+                for(int i=0;i<n;++i){
+                    const Round& a=r[i];
+                    if((a.ms>40.)!=slow)continue;
+                    count++;minor+=a.minor;major+=a.major;invol+=a.switches;
+                    elapsed+=a.ms;peak+=a.gap;sys+=a.sys_us*.001;
+                }
+                if(count)fprintf(stderr,"STALL %s n=%d mean_ms=%.3f minor=%ld major=%ld invol=%ld avg_max_gap=%.3f avg_max_sys=%.3f\n",
+                    slow?"gt40":"le40",count,elapsed/count,minor,major,invol,peak/count,sys/count);
+            }
+            fprintf(stderr,"STALL worst=%d minor=%ld major=%ld max_sys_ms=%.3f\n",
+                worst+1,s.minor,s.major,s.sys_us*.001);
+        }
         if(n2::live){
             for(int i:{0,worst}){
                 const auto &a=r[i];

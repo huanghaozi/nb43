@@ -32,6 +32,7 @@ extern "C" int nb_joint_enabled(void){return n2::joint;}
 extern "C" int nb_prefix_enabled(void){return n2::flow;}
 #include "shard_jobs.h"
 #include "t32_stream.h"
+#include "pair_strip.h"
 extern "C" int nb_stream_enabled(void){return n2::stream;}
 static nbdual::Barrier node_sync;
 extern "C" void nb_dual_wait(int ith){node_sync.wait(n2::rank(ith,24));}
@@ -99,6 +100,7 @@ static void add(Params *p,Tensor *z,n2::Rows r){
 // before other workers finish reading the gate activation.
 static tfast::Input main_in,down_in,main_second,down_second;
 static tpair::Zipped main_zip,down_zip;
+static strip::Input strip_main,strip_down;
 static shard::Jobs gate_jobs,down_jobs,output_jobs;
 alignas(128) static unsigned char down[2*10752/32*34];
 static void pack(Tensor *x,void *q,n2::Rows r,tfast::Input& input){
@@ -107,6 +109,12 @@ static void pack(Tensor *x,void *q,n2::Rows r,tfast::Input& input){
         // Avoid all cores writing adjacent unaligned 34-byte intermediates.
         alignas(128) unsigned char tmp[34*24];
         if(r.len>768||r.len%32||r.start%32||x->ne[1]>(n2::mtp?2:1))std::abort();
+        if(n2::run18&&x->ne[1]==2){
+            const auto *src=(const float*)x->data+r.start;
+            strip::pack(&input==&main_in?strip_main:strip_down,r.start,r.len,src,src+x->ne[0]);
+            if(!r.start)++n2::packed_pair;
+            return;
+        }
         for(int i=0;i<x->ne[1];i++){
             auto &dst=i==0?input:(&input==&main_in?main_second:down_second);
             const auto *src=(const float*)x->data+r.start+i*x->ne[0];
@@ -148,7 +156,8 @@ static n2::Rows project(Params *p,Tensor *y,const void *q){
             const bool main=q==p->wdata;
             auto &y2=main?main_second:down_second;
             if(n2::native_pair){
-                tpair::packed<true>(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
+                if(n2::run18)strip::run(n,r.len,w,main?strip_main:strip_down,out,out+m);
+                else tpair::packed<true>(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
                 if(!r.start)n2::native_mm++;
             }else if(n2::continuous)tpair::packed(n,r.len,w,x,y2,out,out+m,main?main_zip:down_zip);
             else tpair::mm(n,r.len,w,x,y2,out,out+m);
@@ -180,6 +189,9 @@ static inline void hint_ffn(Params *p,Tensor *y,bool tail=false){
 // The graph's existing RMS barrier publishes both the FP32 and Q8 rows.
 extern "C" int nb_early_pack(Params *p,Tensor *x,Tensor *next){
     if(n2::front){
+        // A pair gets its own 24-way pack. Two writers no longer update
+        // the same 96 cache lines or own a full column of Q8 conversions.
+        if(n2::run18&&x->ne[1]==2)return 0;
         if(normalized!=x||p->nth!=24||!vec(x,3072)||
            (next->ne[0]!=10752&&next->ne[0]!=6144)||!matrix(next,x,3072,next->ne[0]))return 0;
         const int row=norm_row(p->ith);
@@ -253,6 +265,21 @@ static void stream_out(shard::Jobs& jobs,Params *p,Tensor *y,Tensor *residual){
     });
     if(!slot){n2::b1++;if(residual)n2::residual++;}
 }
+// Only for single-use gate/up/SwiGLU. Both positions stay on the
+// producer's stack until the complete 32-channel Q8 block is published.
+static void private_pair(Params *p,Tensor *gate,Tensor *up,Tensor *d){
+    auto r=n2::rows(n2::rank(p->ith,24),24,10752);
+    if(r.len>480||r.start%32||r.len%32)std::abort();
+    alignas(128) float a[2][480],b[2][480],s[2][480];
+    auto g=(const t32::Panel*)gate->src[0]->data+r.start/8*96;
+    auto u=(const t32::Panel*)up->src[0]->data+r.start/8*96;
+    strip::dual<3072>(r.len,g,strip_main,a[0],a[1]);
+    strip::dual<3072>(r.len,u,strip_main,b[0],b[1]);
+    hint_ffn(p,d);
+    for(int j=0;j<2;j++)ggml_vec_swiglu_f32(r.len,s[j],a[j],b[j]);
+    strip::pack(strip_down,r.start,r.len,s[0],s[1]);
+    if(!r.start){n2::both+=2;n2::native_mm+=2;++n2::pair_gate;++n2::packed_pair;}
+}
 #include "ffn_prefix.h"
 static int ffn(Params *p,Tensor **v,int left,int flags){
     if(left<4)return 0;
@@ -279,7 +306,8 @@ static int ffn(Params *p,Tensor **v,int left,int flags){
         if(!p->ith){n2::prep1++;n2::full_ffn++;}
         return residual?4:3;
     }
-    if((flags&6)==6)stream_gate(p,a,b,d);
+    if((flags&16)&&n2::run18&&x->ne[1]==2)private_pair(p,a,b,d);
+    else if((flags&6)==6)stream_gate(p,a,b,d);
     else if(flags&2)local_gate(p,a,b,d);
     else{
         if(relay::run&&p->ith==1){

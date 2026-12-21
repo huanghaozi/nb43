@@ -49,7 +49,7 @@ class Test(unittest.TestCase):
         self.assertEqual(b.metric_line("DFLASH path=/tmp/q"),"DFLASH incomplete")
 
     def test_kv_teams(self):
-        for mode,n in [("go",24),("v",24),("w",24),("u",24),("m1",24),("m2",24),("r",24),("ab",24),("24",24),("z16",16)]:
+        for mode,n in [("run",24),("go",24),("v",24),("w",24),("u",24),("m1",24),("m2",24),("r",24),("ab",24),("24",24),("z16",16)]:
             a = SimpleNamespace(mode=mode, plain=False, single=False, fast=False,
                                 lane=False, b1="auto", n=32, ref_prep=False, ref_head=False)
             self.assertEqual(b.configuration(a), (n,False,True))
@@ -148,6 +148,43 @@ class Test(unittest.TestCase):
         for k in ("single","fast"):
             with self.assertRaises(RuntimeError):
                 b.configuration(SimpleNamespace(**{**vars(args), k: True}))
+
+    def test_host_counts(self):
+        a = dict(numa_hint_faults=10, numa_pages_migrated=100)
+        z = dict(numa_hint_faults=25, numa_pages_migrated=98)
+        self.assertEqual(b.host_delta(a,z), "HOST whole_process_window hints=15 local_hints=? migrated=?")
+
+    def test_three_runs(self):
+        lines = ["PLAIN net=32 all=0.780000 eos=0", "MTP top1=6/25",
+                 "VERIFY pair_ms=30.400", "DIGEST aabbcc"]
+        for changed in ["PLAIN net=32 all=0.800000 eos=0", "PLAIN net=31 all=0.750000 eos=1", "DIGEST changed"]:
+            last = [x for x in lines if x.split()[0] != changed.split()[0]] + [changed]
+            self.assertFalse(b.repeat_report([lines, lines, last]))
+        self.assertTrue(b.repeat_report([lines]*3))
+        with self.assertRaises(RuntimeError):
+            b.repeat_report([lines, lines, []])
+        with patch.object(b, "guard", return_value={}) as guard, \
+             patch.object(b, "snapshot", return_value={}), patch.object(b, "stop_reason", return_value=""), \
+             patch.object(b, "monitor", return_value=lines) as monitor, patch.object(b.time, "sleep") as sleep:
+            b.repeat_check([], {}, [], 120, [], 24)
+            self.assertEqual((guard.call_count, monitor.call_count, sleep.call_count), (3,3,2))
+        with patch.object(b, "guard", return_value={}), patch.object(b, "snapshot", return_value={}), \
+             patch.object(b, "stop_reason", return_value="pressure"), patch.object(b, "monitor", return_value=lines) as monitor:
+            with self.assertRaisesRegex(RuntimeError, "pressure"):
+                b.repeat_check([], {}, [], 120, [], 24)
+            self.assertEqual(monitor.call_count,1)
+
+    def test_run(self):
+        args = SimpleNamespace(mode="run", plain=False, single=False, fast=False, no_policy=True,
+                               lane=False, b1="auto", n=96, ref_prep=False, ref_head=False)
+        self.assertEqual(b.configuration(args), (24, False, True))
+        self.assertEqual(b.lane_mode(args, True, set()), "fixed")
+        for change in [dict(mode="go"),dict(standard=True),dict(single=True),dict(fast=True)]:
+            with self.assertRaises(RuntimeError):
+                b.configuration(SimpleNamespace(**{**vars(args), **change}))
+        for change in [dict(n=97),dict(ref_head=True),dict(b1="legacy")]:
+            with self.assertRaises(RuntimeError):
+                b.lane_mode(SimpleNamespace(**{**vars(args), **change}), True, set())
 
     def test_lane(self):
         args = SimpleNamespace(mode="k", plain=False, single=False, fast=False,

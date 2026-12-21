@@ -67,9 +67,9 @@ replace("        const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &para
         if ((nb_mode == NB_TUNE || nb_mode == NB_TEAM_TRACE || nb_dual) && !params.use_ref && node->op == GGML_OP_MUL_MAT &&
             !cplan->abort_callback) {
             int flags = (nb_packed_idx == node_n ? 1 : 0) | (nb_stream ? 4 : 0) | (nb_prefix ? 8 : 0);
-            if (nb_dual && node->ne[0] == 10752 && node_n+3 < cgraph->n_nodes &&
+            if ((nb_dual || (nb_live && node->ne[1] == 2)) && node->ne[0] == 10752 && node_n+3 < cgraph->n_nodes &&
                 ggml_node_has_n_uses(cgraph,node_n,1) && ggml_node_has_n_uses(cgraph,node_n+1,1) &&
-                ggml_node_has_n_uses(cgraph,node_n+2,1)) flags |= 2;
+                ggml_node_has_n_uses(cgraph,node_n+2,1)) flags |= nb_dual ? 2 : 16;
             n_fused = nb_decode_group(&params,cgraph->nodes+node_n,cgraph->n_nodes-node_n,flags);
         }
         if (!n_fused) n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
