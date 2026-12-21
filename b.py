@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.18"
+VERSION = "v0.1.19"
 T32_RELEASE = "v0.1.6"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
@@ -242,7 +242,10 @@ PARTS[MTP2] = [FILES[MTP2]["bytes"], FILES[MTP2]["sha256"]]
 MTP3 = "mtp-v3.bin"
 FILES[MTP3] = dict(bytes=8973338, sha256="ef8f464bf8263866914a14a93ddbf83ae3356911a658c4b5d5c7a884577b81f4", parts=[MTP3])
 PARTS[MTP3] = [FILES[MTP3]["bytes"], FILES[MTP3]["sha256"]]
-FILES[BIN] = dict(bytes=9050384, sha256="72ce75bc08218d99aec81eae00e8340bdbacf70bcaa3e0542c32cc2b494fbc45", parts=["nb43"])
+MTP4 = "mtp-v4.bin"
+FILES[MTP4] = dict(bytes=8973338, sha256="6025b0912ea1c6108b483411f1406dde96bdaf47da8c2c8250c3c308750002a8", parts=[MTP4])
+PARTS[MTP4] = [FILES[MTP4]["bytes"], FILES[MTP4]["sha256"]]
+FILES[BIN] = dict(bytes=9056144, sha256="40ade99fff9c24bdd46354497a2cc0db0cb473d74523c2a0c4d3c3976818b586", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -500,9 +503,9 @@ def fetch(f, offset, url, size, digest):
 
 def install(key, hf=False, force=False):
     spec = FILES[key]
-    release = {BIN: VERSION, MTP3: "v0.1.15", MTP2: "v0.1.14", MTP: "v0.1.13", T32: T32_RELEASE}.get(key, "weights-v1")
+    release = {BIN: VERSION, MTP4: "v0.1.19", MTP3: "v0.1.15", MTP2: "v0.1.14", MTP: "v0.1.13", T32: T32_RELEASE}.get(key, "weights-v1")
     path = HOME / key
-    if not valid(path, spec, force or key in (BIN, MTP, MTP2, MTP3)):
+    if not valid(path, spec, force or key in (BIN, MTP, MTP2, MTP3, MTP4)):
         stage = HOME / (key + ".part")
         existing = check_file(stage)
         require(shutil.which("wget"), "wget missing")
@@ -510,7 +513,7 @@ def install(key, hf=False, force=False):
         need = max(0, total - (existing.st_size if existing else 0))
         require(shutil.disk_usage(HOME).free >= need + 512*MIB, "free disk space too low")
         with stage.open("r+b" if existing else "x+b", buffering=0) as f:
-            if hf and key not in (BIN, MTP, MTP2, MTP3, T32):
+            if hf and key not in (BIN, MTP, MTP2, MTP3, MTP4, T32):
                 print("HF", key, total, flush=True)
                 fetch(f, 0, HF + key, total, spec["sha256"])
             else:
@@ -593,7 +596,7 @@ def host_delta(start, end):
         delta("numa_hint_faults"), delta("numa_hint_faults_local"), delta("numa_pages_migrated"))
 
 
-def monitor(command, env, mask, timeout, paths, before):
+def monitor(command, env, mask, timeout, paths, before, compact=False):
     vm = host_numa() if env.get("NB_RUN18") else None
     start = time.monotonic()
     parent = os.getpid()
@@ -626,14 +629,16 @@ def monitor(command, env, mask, timeout, paths, before):
             print(x[:190])
         raise RuntimeError("engine exit %d (check prompt length, CPU and memory)" % p.returncode)
     answer = out.decode("utf-8","replace").strip()
-    print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
+    if not compact:
+        print("".join(c for c in answer if c.isprintable() or c in "\n\t"))
     keep = ("PLAN ", "RAM decoded ", "NUMA ", "COARSE ", "FLAT ", "PLAIN ", "DFLASH ",
             "COMPACT8 ", "DENSE8 ", "PAGES ", "LOCAL ", "WORK ", "WINDOW ", "DIGEST ", "LANE ", "PAIR ",
-            "POLICY ", "STALL ", "SPAN ", "SUFFIX ", "LIVE ", "PHASE ", "END2END ", "HEAD2 ", "SCHED ", "TAIL ", "TARGET ", "ROUNDS ", "NATIVE ", "CAUSE ", "SLOW ", "MTP ", "VERIFY ", "PAIRED ", "OUTCOME ", "BUDGET ", "CAPTURE ", "PROPOSE ", "SHARE ", "MODEL ", "TEAM ", "BLOCK ", "SYNC ", "SPLIT ", "FLOW ", "MATCH ", "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "HOT ", "STREAM ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
+            "FOLD ", "POLICY ", "STALL ", "SPAN ", "SUFFIX ", "LIVE ", "PHASE ", "END2END ", "HEAD2 ", "SCHED ", "TAIL ", "TARGET ", "ROUNDS ", "NATIVE ", "CAUSE ", "SLOW ", "MTP ", "VERIFY ", "PAIRED ", "OUTCOME ", "BUDGET ", "CAPTURE ", "PROPOSE ", "SHARE ", "MODEL ", "TEAM ", "BLOCK ", "SYNC ", "SPLIT ", "FLOW ", "MATCH ", "RATE ", "FUSE ", "WEIGHT ", "REUSE ", "HOT ", "STREAM ", "TIME ", "TEST ", "OPS ", "COST ", "REST ", "WAIT ", "READ ")
     metrics = [metric_line(x) for x in lines if x.startswith(keep)]
     if vm is not None:
         metrics.append(host_delta(vm, host_numa()))
-    print("\n".join(metrics))
+    if not compact:
+        print("\n".join(metrics))
     require(any(x.startswith(("PLAIN ", "DFLASH ")) for x in metrics), "missing decode report")
     print("DONE wall=%.2fs  tps=decode only  VmHWM=KiB" % wall, flush=True)
     return metrics
@@ -664,6 +669,8 @@ def expand_shortcut(args):
 
 
 def configuration(args):
+    require(not (getattr(args, "v3", False) or getattr(args, "base", False)) or args.mode == "run",
+            "--v3 and --base are for run/check only")
     require(not getattr(args, "no_policy", False) or args.mode == "run", "--no-policy applies to run only")
     require(not getattr(args, "standard", False) or args.mode == "go", "--standard applies to go only")
     require(not getattr(args, "old_layout", False) or args.mode == "w", "--old-layout applies to w only")
@@ -735,6 +742,24 @@ def repeat_report(reports):
         print("TEST", i, "net=%d tps=%.3f" % (net, speeds[-1]),
               "ms=%.3f" % (1000*seconds), "top1=" + value("MTP","top1"),
               "pair_ms=" + value("VERIFY","pair_ms"), "digest=" + digest)
+        if any(x.startswith("LIVE ") for x in lines):
+            pairs = int(value("VERIFY", "pairs"))
+            singles = int(value("VERIFY", "single"))
+            single_ms = singles * float(value("VERIFY", "single_ms"))
+            pair_ms = float(value("VERIFY", "pair_ms"))
+            # Include the single tail, statistics and driver work. The
+            # rounded VERIFY average limits precision to ~1 microsecond.
+            cap = pair_ms + (25 * net - 1000 * seconds)/pairs if pairs and net else None
+            sched = any(line.startswith("SCHED ") for line in lines)
+            print("     WHOLE rounds=%s single_ms=%.2f graph=%s cap_pair_ms=%s over_ms=%+.2f" %
+                  (value("LIVE","rounds"),single_ms,value("SCHED","graph_ms") if sched else "-",
+                   "%.2f" % cap if cap is not None else "-",1000*seconds - 25*net))
+            for line in lines:
+                if line.startswith(("FOLD ", "END2END ")):
+                    print("     ", line)
+            print("     pins=%s local=%s/%s policy=%s gap_ms=%s" %
+                  (value("PAGES","pins"),value("NUMA","local"),value("NUMA","sampled"),
+                   value("POLICY","local"),value("SCHED","mean_max_gap_ms") if sched else "-"))
         if slow:
             print("     ", slow[0])
     lo, med, hi = sorted(speeds)
@@ -753,7 +778,7 @@ def repeat_check(cmd, env, mask, timeout, paths, n):
             time.sleep(2)
         before = guard(paths, n)
         print("Request", i+1, "/ 3", flush=True)
-        reports.append(monitor(cmd, env, mask, timeout, paths, before))
+        reports.append(monitor(cmd, env, mask, timeout, paths, before, compact=True))
         why = stop_reason(snapshot(paths), before)
         require(not why, why)
     repeat_report(reports)
@@ -817,7 +842,8 @@ def run(args):
         print("FAST3 B1, no lookup. Post-run STREAM and HOT checks excluded from decode.", flush=True)
     if args.mode in MTP_MODES:
         desc = {"m2": "sample pairs every third eligible round", "m1": "high-confidence pairs only",
-                "run": "MTP v3 + shared Q8 strips, local paired FFN and balanced QKV.",
+                "run": ("MTP v3" if args.v3 else "MTP v4") +
+                       (" + v0.1.18 operators." if args.base else " + residual RMS, shared KV, cached angles."),
                 "go": "MTP v3 + paired decode from first output. No warm or single controls. " +
                       ("Standard packing." if args.standard else "Fused RMS packing + balanced QKV."),
                 "v": "MTP v3 + joint I8MM vocabulary. 4 warm + 6 single controls + continuous pairs.",
@@ -836,7 +862,7 @@ def run(args):
         print("AB 12+12. MATCH compares v0.1.8 path and v0.1.11 prefix path after four warm-up tokens. RATE is mixed.", flush=True)
     if args.mode == "24":
         print("Prefix kernels only. RATE = steady, PLAIN = full decode. Use ab for MATCH.", flush=True)
-    checkpoint = {"run": MTP3, "go": MTP3, "v": MTP3, "w": MTP3, "u": MTP2}.get(args.mode, MTP)
+    checkpoint = {"run": MTP3 if args.v3 else MTP4, "go": MTP3, "v": MTP3, "w": MTP3, "u": MTP2}.get(args.mode, MTP)
     for key in [BIN, MAIN] + ([T32] if args.mode in ("t","x",*TEAMS) else []) + ([checkpoint] if args.mode in MTP_MODES else []) + ([] if plain else [DRAFT]) + ([COARSE] if args.fast else []):
         install(key, args.hf)
     timeout = 45 if smoke else (120 if ctx <= 2048 else 180)
@@ -865,6 +891,8 @@ def run(args):
                     env["NB_LIVE"] = "1"
                     if args.mode == "run":
                         env["NB_RUN18"] = "1"
+                        if not args.base:
+                            env["NB_RUN19"] = "1"
                         if args.no_policy:
                             env["NB_NO_POLICY"] = "1"
                     if args.standard:
@@ -931,6 +959,8 @@ def main():
     p.add_argument("--lane", action="store_true", help="use indexed SDOT layout for plain mode")
     p.add_argument("--ref-prep", action="store_true", help="restore original activation packing")
     p.add_argument("--ref-head", action="store_true", help="use sequential vocabulary scoring in v or restore the eight-worker fast shortlist in f")
+    p.add_argument("--base", action="store_true", help="run/check only, keep v0.1.18 kernels")
+    p.add_argument("--v3", action="store_true", help="run/check only, use MTP v3 with the selected kernels")
     p.add_argument("--no-policy", action="store_true", help="run/check only, skip the private MPOL_LOCAL request")
     p.add_argument("--standard", action="store_true", help="go only, retain v0.1.16 activation packing and Q/K/V ownership")
     p.add_argument("--old-layout", action="store_true", help="w only, use MTP v3 without the new T32 weight order")

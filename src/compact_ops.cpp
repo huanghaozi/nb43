@@ -259,11 +259,23 @@ static void packed_fa(const ggml_compute_params* p,ggml_tensor* d,float scale) {
 }
 // One KV group has exactly six Q heads. Decode each key only once.
 // Pair two keys and accumulate twelve dot products together.
-template<int H> static void grouped_heads(const ggml_compute_params* p,ggml_tensor* d,float scale){
+static int active_rows(const F16 *mask,int n){
+    while(n>32){
+        bool empty=true;
+        for(int j=n-32;j<n;j+=8)empty&=vmaxvq_f16(vld1q_f16(mask+j))==-INFINITY;
+        if(!empty)break;
+        n-=32;
+    }
+    return n;
+}
+// A paired worker owns two heads at two positions with independent masks.
+// Keep the original reduction order for each of the four attention rows.
+template<int H,bool Pair=false> static void grouped_heads(const ggml_compute_params* p,ggml_tensor* d,float scale,int valid=0){
+    constexpr int heads=Pair?H/2:H;
     auto *q=d->src[0],*k=d->src[1],*v=d->src[2],*m=d->src[3];
     const int nk=k->ne[1];
-    for(int block=p->ith;block<48/H;block+=p->nth){
-        int g=block/(6/H);
+    for(int block=p->ith;block<48/heads;block+=p->nth){
+        int g=block/(6/heads);
         alignas(64) F16 Q[H][128];
         alignas(64) float O[H][128]={};
         static thread_local std::vector<float> scores;
@@ -272,18 +284,13 @@ template<int H> static void grouped_heads(const ggml_compute_params* p,ggml_tens
         F16 *P[H];float *S[H];
         for(int r=0;r<H;r++){P[r]=weights.data()+r*nk;S[r]=scores.data()+r*nk;}
         const F16 *mask=(const F16*)m->data;
+        auto mask2=Pair?(const F16*)((char*)m->data+m->nb[1]):mask;
         const auto keys=(char*)k->data+g*k->nb[2],vals=(char*)v->data+g*v->nb[2];
         for(int a=0;a<H;a++){
-            auto src=(float*)((char*)q->data+(H*block+a)*q->nb[2]);
+            auto src=(float*)((char*)q->data+(heads*block+a%heads)*q->nb[2]+(a/heads)*q->nb[1]);
             for(int j=0;j<128;j+=8) vst1q_f16(Q[a]+j,vcombine_f16(vcvt_f16_f32(vld1q_f32(src+j)),vcvt_f16_f32(vld1q_f32(src+j+4))));
         }
-        int n=nk;
-        while(n>32){
-            bool empty=true;
-            for(int j=n-32;j<n;j+=8) empty &= vmaxvq_f16(vld1q_f16(mask+j)) == -INFINITY;
-            if(!empty)break;
-            n-=32;
-        }
+        const int n=Pair?valid:active_rows(mask,nk);
         float32x4_t mx[H];
         for(auto &z:mx)z=vdupq_n_f32(-INFINITY);
         for(int j=0;j<n;j+=4){
@@ -292,10 +299,14 @@ template<int H> static void grouped_heads(const ggml_compute_params* p,ggml_tens
             for(int b=0;b<2;b++){
                 float16x8_t lo[H]={},hi[H]={};
                 alignas(64) F16 k0[128],k1[128];
-                un128(k->type,keys+(j+b*2)*k->nb[1],k0);
-                un128(k->type,keys+(j+b*2+1)*k->nb[1],k1);
+                auto key0=keys+(j+b*2)*k->nb[1],key1=key0+k->nb[1];
+                if constexpr(!Pair){
+                    un128(k->type,key0,k0);
+                    un128(k->type,key1,k1);
+                }
                 for(int z=0;z<128;z+=8){
-                    auto x=vld1q_f16(k0+z),y=vld1q_f16(k1+z);
+                    auto x=vld1q_f16((Pair?(const F16*)key0:k0)+z);
+                    auto y=vld1q_f16((Pair?(const F16*)key1:k1)+z);
                     #pragma clang loop unroll(full)
                     for(int a=0;a<H;a++){
                         auto h=vld1q_f16(Q[a]+z);
@@ -309,8 +320,8 @@ template<int H> static void grouped_heads(const ggml_compute_params* p,ggml_tens
                     r[a][b]=vpadd_f32(vget_low_f32(z),vget_high_f32(z));
                 }
             }
-            auto add=vcvt_f32_f16(vld1_f16(mask+j));
             for(int a=0;a<H;a++){
+                auto add=vcvt_f32_f16(vld1_f16((a>=heads?mask2:mask)+j));
                 auto w=vfmaq_n_f32(add,vcombine_f32(r[a][0],r[a][1]),scale);
                 mx[a]=vmaxq_f32(mx[a],w);
                 vst1q_f32(S[a]+j,w);
@@ -330,7 +341,9 @@ template<int H> static void grouped_heads(const ggml_compute_params* p,ggml_tens
             float16x8_t acc[H][4]={};
             #pragma clang loop unroll(disable)
             for(int j=u;j<u+32;j++){
-                alignas(64) F16 src[32];un32(v->type,vals+j*v->nb[1],z,src);
+                alignas(64) F16 temp[32];
+                if constexpr(!Pair)un32(v->type,vals+j*v->nb[1],z,temp);
+                const F16 *src=Pair?(const F16*)(vals+j*v->nb[1])+z:temp;
                 auto v0=vld1q_f16(src),v1=vld1q_f16(src+8),v2=vld1q_f16(src+16),v3=vld1q_f16(src+24);
                 #pragma clang loop unroll(full)
                 for(int a=0;a<H;a++){
@@ -347,12 +360,24 @@ template<int H> static void grouped_heads(const ggml_compute_params* p,ggml_tens
             }
         }
         for(int a=0;a<H;a++){
-            auto dst=(float*)((char*)d->data+(H*block+a)*d->nb[1]);
+            auto dst=(float*)((char*)d->data+(heads*block+a%heads)*d->nb[1]+(a/heads)*d->nb[2]);
             for(int z=0;z<128;z+=4)vst1q_f32(dst+z,vmulq_n_f32(vld1q_f32(O[a]+z),inv[a]));
         }
     }
 }
 // Each member of a KV team owns a disjoint contiguous set of queries.
+// Caller has already checked F16 K/V, mask and contiguous position strides.
+// A boundary pair with different active extents keeps the two original calls.
+extern "C" bool nb_four_heads(const ggml_compute_params *p,ggml_tensor *d){
+    auto m=d->src[3];
+    const int nk=d->src[1]->ne[1];
+    const int n=active_rows((const F16*)m->data,nk);
+    if(n!=active_rows((const F16*)((char*)m->data+m->nb[1]),nk))return false;
+    float scale;
+    memcpy(&scale,d->op_params,sizeof(scale));
+    grouped_heads<4,true>(p,d,scale,n);
+    return true;
+}
 extern "C" void nb_team_heads(const ggml_compute_params* p,ggml_tensor* d){
     float scale;
     memcpy(&scale,d->op_params,sizeof(scale));

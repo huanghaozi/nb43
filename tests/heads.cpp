@@ -32,5 +32,32 @@ int main(){
             }
         }
     }
+    float inputs[2][Q],paired[2][Q],separate[2][Q];
+    for(auto &row:inputs)for(auto &x:row)x=rnd();
+    q.nb[1]=d.nb[2]=4*Q;
+    ggml_compute_params p={};
+    p.nth=24;
+    for(int n:{32,64,256,1024}){
+        std::vector<F16> key(n*1024),val(n*1024),mask(2*(n+16));
+        for(auto& x:key)x=rnd();
+        for(auto& x:val)x=rnd();
+        k.data=key.data();v.data=val.data();k.ne[1]=v.ne[1]=n;
+        m.nb[1]=(n+16)*sizeof(F16);
+        for(int used:{1,17,31,n-2,n-1,n/2}){
+            for(int col=0;col<2;col++){
+                q.data=inputs[col];d.data=separate[col];m.data=mask.data()+col*(n+16);
+                for(int j=0;j<n;j++)((F16*)m.data)[j]=j<used+col?0:-INFINITY;
+                for(p.ith=0;p.ith<24;p.ith++)nb_team_heads(&p,&d);
+            }
+            q.data=inputs;d.data=paired;m.data=mask.data();
+            memset(paired,0xff,sizeof(paired));
+            for(p.ith=0;p.ith<24;p.ith++){
+                bool ok=nb_four_heads(&p,&d);
+                assert(ok==(used%32!=0));
+            }
+            if(used%32)assert(!memcmp(paired,separate,sizeof(paired)));
+        }
+    }
+    puts("PASS 2x2 attention, padded causal masks, separate paths at tile boundaries");
     puts("PASS GQA 16/24 vs 8 workers, 4 KV capacities x 3 masks x 6144 floats each");
 }

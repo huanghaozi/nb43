@@ -43,7 +43,7 @@ replace(loop, """    const int nb_mode = (params.nth == 16 || params.nth == 24) 
     const bool nb_live = params.nth == 24 && nb_live_enabled();
     struct nb_span *nb_span = nb_mode == NB_TUNE && params.nth == 24 && nb_joint_enabled()
         ? &nb_spans[state->ith] : NULL;
-    if (nb_span) nb_span_begin(nb_span);
+    if (nb_span) { nb_clear_partial(); nb_span_begin(nb_span); }
     int nb_packed_idx = -1;
 """ + loop)
 # Restore the pool's own final rendezvous, including no-op/abort paths.
@@ -110,3 +110,12 @@ replace("                ggml_compute_forward_rms_norm_mul_fused(params, node, m
                 if (!nb_norm(params,node,mul_node))
                     ggml_compute_forward_rms_norm_mul_fused(params,node,mul_node);""")
 Path("rt/cpu_meter.c").write_text(source)
+
+
+# Retain the upstream cache initializer and rotate_pairs arithmetic. The
+# two-entry angle table is worker-local and never replaces multi-axis RoPE.
+source = Path("llama/ggml/src/ggml-cpu/ops.cpp").read_text()
+replace("static void ggml_mrope_cache_init(", '#include "angle.h"\n\nstatic void ggml_mrope_cache_init(')
+replace("ggml_rope_cache_init(p, freq_scale, freq_factors, corr_dims, ne0, ext_factor, attn_factor, cache, sin_sign, theta_scale);",
+        "cache = nbangle::get(p, freq_scale, freq_factors, corr_dims, ne0, ext_factor, attn_factor, cache, sin_sign, theta_scale, ith);")
+Path("rt/ops_angles.cpp").write_text(source)

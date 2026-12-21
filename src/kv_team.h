@@ -54,8 +54,13 @@ static void rotate_columns(Params *p,Tensor *t){
         ggml_compute_forward_rope(p,&dst);
     }
 }
+extern "C" bool nb_four_heads(const Params*,Tensor*);
 static void attend_columns(Params *p,Tensor *t){
     if(t->ne[2]==1){nb_team_heads(p,t);return;}
+    if(n2::run19&&nb_four_heads(p,t)){
+        if(!p->ith)n2::paired_kv++;
+        return;
+    }
     for(int i=0;i<2;i++){
         Tensor dst=*t,q=*t->src[0],mask=*t->src[3];
         dst.src[0]=&q;dst.src[3]=&mask;

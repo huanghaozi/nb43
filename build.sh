@@ -60,7 +60,7 @@ python3 "$here/instrument.py"
 ./cc -std=gnu11 -O3 -DNDEBUG -Illama/ggml/include -Illama/ggml/src -Illama/ggml/src/ggml-cpu -DGGML_SCHED_MAX_COPIES=4 -DGGML_USE_CPU_REPACK -DGGML_USE_LLAMAFILE -D_GNU_SOURCE -D_XOPEN_SOURCE=600 -c rt/cpu_meter.c -o cpu_meter.o
 ./cc -std=gnu11 -O3 -c rt/flat1.c -o flat1.o
 ./ziglang/zig cc -target aarch64-linux-musl -mcpu=generic+v8_2a+sve2 -msve-vector-bits=128 -O3 -g0 -DNB_S128 -std=gnu11 -c rt/flat1.c -o flat128.o
-for u in driver compact_ops flat_repack; do
+for u in driver compact_ops flat_repack ops_angles; do
   ./cxx $flags -c rt/$u.cpp -o $u.o
 done
 printf "int main(){return 0;}\n" > base.cpp

@@ -349,3 +349,42 @@ done
 ```
 
 `tests/placement.cpp` 检查私有页边界与关闭策略的路径。工作线程复用现有的 getrusage 边界采样，附带缺页和内核态时间，未逐算子插入计时。缺页计数不区分所有缺页来源，线程的时间缺口、内核态时间和图耗时相互重叠。
+
+
+## v0.1.19 残差归一化、双位置注意力和 MTP v4
+
+`NB_RUN19` 依赖 `NB_RUN18` 的 24 线程执行路径。投影的残差加法分别统计两列平方和，按 24 个工作线程分开放置。计算顺序保持先 FP32 平方、再 FP64 累加。只有紧随相加的同一张量、输入与输出分离、且通过既有形状检查时，才改用分布式归一化。舍入有歧义时按原顺序重算。各线程独立归一化 128 个通道，紧接 Q 或 gate 时在现有屏障前写双列 Q8。每次成功提前打包省去一个准备屏障。单列和不匹配的张量保留原路径。
+
+`instrument.py` 从固定提交生成私有的 CPU 和 ops 编译单元。每个工作线程缓存两个位置的 RoPE 系数，比较位置和所有频率参数。只处理宽度 128 且无额外频率张量的普通路径，沿用上游生成和旋转计算。两个位置使用相同 KV 头且有效 32 行块范围一致时，一次读取 F16 的 K 和 V，同时处理两个位置各两个查询头。两列各自使用原始掩码和归约顺序。跨块时仍分别计算。
+
+在构建目录中可用以下命令验证。源目录绝对路径放在 `src` 中。
+
+```sh
+./cxx -std=c++17 -O3 -static -ffunction-sections -fdata-sections -Wl,--gc-sections -Illama/ggml/include -Illama/ggml/src -Illama/ggml/src/ggml-cpu -I"$src/src" "$src/tests/heads.cpp" -o heads
+./cxx -std=c++17 -O3 -static -I"$src/src" "$src/tests/norm.cpp" -o norm
+qemu-aarch64 -cpu neoverse-n2 ./heads
+qemu-aarch64 -cpu neoverse-n2 ./norm
+python3 "$src/tests/launcher.py"
+```
+
+### 离线训练和留出检查
+
+只在有足够显存的训练机上使用下列脚本，推理机不需要 PyTorch。沿用上文中间 T32 文件和分词器。脚本目录需包含 `curriculum.py`。在仓库根目录运行，输出目录应为新目录。已经生成旧版 14 个分片时可直接复用。
+
+```sh
+python tests/synth_mtp.py "$model" "$tokenizer" original
+python tests/synth_mtp.py "$model" "$tokenizer" extra --expand
+python tests/train_mtp.py original --v3-model "$model" --extra extra --output heads
+python tests/synth_mtp.py "$model" "$tokenizer" audit --audit
+python tests/score_mtp.py audit/synth23-0.pt,audit/synth23-1.pt mtp-v3.bin heads/mtp-v4.bin
+```
+
+使用原始 0–12 组和新增 0–45 组训练。原第 13 组用于选轮次。新增 46–47 组与新增训练组共用题型和词汇，只作为同分布检查。`--audit` 采用冻结预测头后另外编写的 128 个问题。回放用前一个主模型状态和已提交 token，跳过缺少前序状态的首位。命中后跳过已经由主模型同时验算的下一个位置，最后一个名额不再提案。桌面教师和 ARM 目标的浮点路径有差异。离线轮数用于评估预测头，实际速度以服务器 PLAIN 为准。
+
+| 离线回放 | v3 逐位置命中 | v4 逐位置命中 | 前 32 个输出对应的轮数，v3 → v4，跳过首位 |
+|---|---:|---:|---:|
+| 原选轮次集 | 2294/6080 | 2315/6080 | 1512 → 1515 |
+| 新增同分布留出 | 2086/6016 | 3433/6016 | 3104 → 2624 |
+| 另编短问答 | 1720/6014 | 2190/6014 | 3218 → 3038 |
+
+回放使用 GPU 生成的教师序列和 CPU 上的 FP32 预测头计算。不同设备、版本和随机训练可能造成差异。上述记录没有使用部署机的文本进行训练。不同题型的收益有差别。

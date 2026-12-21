@@ -79,7 +79,7 @@ class Test(unittest.TestCase):
             b.lane_mode(a,True,set())
 
     def test_mtp_release(self):
-        for key,version in [(b.MTP,"v0.1.13"),(b.MTP2,"v0.1.14"),(b.MTP3,"v0.1.15")]:
+        for key,version in [(b.MTP,"v0.1.13"),(b.MTP2,"v0.1.14"),(b.MTP3,"v0.1.15"),(b.MTP4,"v0.1.19")]:
             self.check_mtp(key,version)
 
     def check_mtp(self,asset,version):
@@ -173,6 +173,26 @@ class Test(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "pressure"):
                 b.repeat_check([], {}, [], 120, [], 24)
             self.assertEqual(monitor.call_count,1)
+
+    def test_whole(self):
+        lines = ["PLAIN net=32 all=0.901756 eos=0", "MTP top1=5/26",
+                 "VERIFY single=1 single_ms=33.948 pairs=26 pair_ms=33.375", "DIGEST aabbcc",
+                 "SCHED graph_ms=32.061 mean_max_gap_ms=0.682", "LIVE rounds=27",
+                 "POLICY local=1/1", "NUMA local=1240 sampled=1240", "PAGES pins=24/24",
+                 "END2END first_out_ms=314.300", "FOLD distributed=2210"]
+        with patch("builtins.print") as out:
+            self.assertFalse(b.repeat_report([lines]*3))
+            text=" ".join(str(x) for x in out.call_args_list)
+            self.assertIn("cap_pair_ms=29.46",text)
+            self.assertIn("FOLD distributed=2210",text)
+            self.assertIn("over_ms=+101.76",text)
+        for flag in ("base","v3"):
+            a = SimpleNamespace(mode="go", plain=False, single=False, fast=False)
+            setattr(a,flag,True)
+            with self.assertRaises(RuntimeError):
+                b.configuration(a)
+            a.mode="run"
+            self.assertEqual(b.configuration(a),(24,False,True))
 
     def test_run(self):
         args = SimpleNamespace(mode="run", plain=False, single=False, fast=False, no_policy=True,

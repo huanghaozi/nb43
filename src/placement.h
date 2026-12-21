@@ -19,7 +19,8 @@ struct Counts { unsigned long local=0, sampled=0; };
 inline Counts placed[3];
 inline unsigned long advice_ok, advice_calls;
 inline int advice_error;
-inline bool small_pages,run18,no_policy;
+inline bool small_pages,run18,run19,no_policy;
+inline std::atomic<unsigned> reduced{},norm_pack{},paired_kv{},angle_reuse{},angle_build{};
 inline unsigned policy_ok,policy_calls;
 inline int policy_error;
 inline std::atomic<unsigned> pair_gate{},packed_pair{};
@@ -115,6 +116,8 @@ inline bool configure(int n){
     live=getenv("NB_LIVE")!=nullptr;
     front=live&&!getenv("NB_NO_FRONT");
     run18=getenv("NB_RUN18")!=nullptr;
+    run19=getenv("NB_RUN19")!=nullptr;
+    if(run19&&!run18)return false;
     no_policy=getenv("NB_NO_POLICY")!=nullptr;
     if(run18&&(!front||!joint||width!=24))return false;
     if((joint&&!native_pair)||(live&&!joint))return false;
@@ -218,6 +221,8 @@ inline void touch(void *buffer,size_t bytes,Region kind,int m=0){
 #endif
 }
 inline void summary(){
+    if(run19)fprintf(stderr,"FOLD distributed=%u packed=%u shared_kv=%u rope_reuse=%u rope_build=%u\n",
+        reduced.load(),norm_pack.load(),paired_kv.load(),angle_reuse.load(),angle_build.load());
     if(run18)fprintf(stderr,"POLICY local=%u/%u errno=%d joint_pack=%u private_ffn=%u\n",
         policy_ok,policy_calls,policy_error,packed_pair.load(),pair_gate.load());
     fprintf(stderr,"WORK pack1=%lu pack8=%lu checked=%lu head16=%lu pin_bad=0x%x\n",

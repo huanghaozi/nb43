@@ -27,6 +27,7 @@ extern "C" void nb_relay_capture(ggml_tensor *v){
     }
 }
 #include "norm32.h"
+#include "residual_norm.h"
 extern "C" int nb_live_enabled(void){return n2::live;}
 extern "C" int nb_joint_enabled(void){return n2::joint;}
 extern "C" int nb_prefix_enabled(void){return n2::flow;}
@@ -50,11 +51,14 @@ static bool vec(Tensor *x,int n){
 static bool apart(Tensor *a,Tensor *b);
 // Threads 0 and 23 occupy neighbouring slots of one NUMA node.
 static thread_local const Tensor *normalized;
+static thread_local const Tensor *residual_next,*distributed;
+static resnorm::Sums partials;
 static int norm_row(int ith){
     return n2::front?(ith==0?0:ith==23?1:2):ith;
 }
 extern "C" int nb_norm(const Params *p,Tensor *rms,Tensor *mul){
-    normalized=nullptr;
+    const bool recent=rms==residual_next;
+    residual_next=normalized=distributed=nullptr;
     if((!n2::flow&&!n2::joint)||p->nth!=24)return 0;
     const int mode=nb_stage_now();
     if(n2::joint?mode!=NB_TUNE:(mode!=NB_DUAL&&mode!=NB_DUAL_TRACE))return 0;
@@ -63,6 +67,15 @@ extern "C" int nb_norm(const Params *p,Tensor *rms,Tensor *mul){
        (!n2::joint&&x->ne[1]!=1)||x->ne[1]!=mul->ne[1]||
        (!apart(mul,x)&&mul->data!=x->data)||!apart(mul,w))return 0;
     normalized=mul;
+    if(n2::run19&&recent&&x->ne[1]==2&&apart(mul,x)){
+        float eps;
+        memcpy(&eps,rms->op_params,sizeof(eps));
+        int slow=partials.normalize((float*)mul->data,(const float*)x->data,
+            (const float*)w->data,n2::rank(p->ith,24),eps);
+        distributed=mul;
+        if(!p->ith){n2::reduced++;n2::fast_norm+=2;if(slow)n2::guard_norm+=slow;}
+        return 1;
+    }
     const int row=norm_row(p->ith);
     if(row<x->ne[1]){
         const int offset=3072*row;
@@ -93,6 +106,8 @@ static void add(Params *p,Tensor *z,n2::Rows r){
         int off=r.start+i*3072;
         auto dst=(float*)z->data+off;
         ggml_vec_add_f32(r.len,dst,dst,(const float*)z->src[1]->data+off);
+        if(n2::run19&&z->ne[1]==2)
+            partials.worker[p->ith].sum[i]=resnorm::Sums::squares(dst,r.len);
     }
     if(!p->ith)n2::residual.fetch_add(1,std::memory_order_relaxed);
 }
@@ -191,9 +206,16 @@ extern "C" int nb_early_pack(Params *p,Tensor *x,Tensor *next){
     if(n2::front){
         // A pair gets its own 24-way pack. Two writers no longer update
         // the same 96 cache lines or own a full column of Q8 conversions.
-        if(n2::run18&&x->ne[1]==2)return 0;
+        if(n2::run18&&x->ne[1]==2&&distributed!=x)return 0;
         if(normalized!=x||p->nth!=24||!vec(x,3072)||
            (next->ne[0]!=10752&&next->ne[0]!=6144)||!matrix(next,x,3072,next->ne[0]))return 0;
+        if(n2::run19&&distributed==x){
+            const int slot=n2::rank(p->ith,24);
+            pack(x,p->wdata,{128*slot,128},main_in);
+            if(!p->ith){n2::norm_pack++;n2::early++;n2::prep1++;}
+            hint_ffn(p,next);
+            return 1;
+        }
         const int row=norm_row(p->ith);
         if(row<x->ne[1]){
             auto &in=row?main_second:main_in;
@@ -376,10 +398,20 @@ static int output(Params *p,Tensor **v,int left){
 }
 extern "C" int nb_decode_group(ggml_compute_params *p,ggml_tensor **v,int left,int flags){
     if(!n2::tuned||p->nth!=n2::width||!p->wdata||p->wsize<192*34*(n2::reuse?2u:1u)||left<2)return 0;
+    int used=0;
     switch(v[0]->ne[0]){
-        case 10752:return nbgroup::ffn(p,v,left,flags);
-        case 6144:return nbgroup::attention(p,v,left,flags);
-        case 3072:return nbgroup::output(p,v,left);
-        default:return 0;
+        case 10752:used=nbgroup::ffn(p,v,left,flags);break;
+        case 6144:used=nbgroup::attention(p,v,left,flags);break;
+        case 3072:used=nbgroup::output(p,v,left);break;
     }
+    // Only a fused ADD with an immediately following dependent norm can
+    // publish partials. Clear the marker at every graph entry as well.
+    nbgroup::residual_next=nullptr;
+    if(n2::run19&&used&&used+1<left&&v[used]->op==GGML_OP_ADD&&v[used]->ne[1]==2&&
+       v[used+1]->op==GGML_OP_RMS_NORM&&v[used+1]->src[0]==v[used])
+        nbgroup::residual_next=v[used+1];
+    return used;
+}
+extern "C" void nb_clear_partial(void){
+    nbgroup::residual_next=nullptr;
 }

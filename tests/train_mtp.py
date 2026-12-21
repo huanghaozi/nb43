@@ -10,32 +10,63 @@ teachers=p.add_mutually_exclusive_group()
 teachers.add_argument("--v3-model",type=Path,help="Train the normalized residual head from the T32 GGUF")
 teachers.add_argument("--v2-model",type=Path,help="Train v2 instead, using the transient T32 GGUF")
 p.add_argument("--output",type=Path,help="Checkpoint directory (default: the input directory)")
+p.add_argument("--extra",type=Path,help="With --v3-model, train v4 using 46 of the 48 --expand shards")
 opts=p.parse_args()
+v4=opts.extra is not None
+if v4 and not opts.v3_model:p.error("--extra needs --v3-model")
+residual_name="mtp-v4.bin" if v4 else "mtp-v3.bin"
 d=opts.data
 dest=opts.output or d
 dest.mkdir(parents=True,exist_ok=True)
 v2=opts.v2_model is not None
 v3=opts.v3_model is not None
 lexical=v2 or v3
-for name in (("mtp-v3.bin",) if v3 else ("mtp-v2.bin",) if v2 else ("mtp-v1.bin","relay-v1.bin")):
+for name in ((residual_name,) if v3 else ("mtp-v2.bin",) if v2 else ("mtp-v1.bin","relay-v1.bin")):
     if (dest/name).exists():raise FileExistsError(dest/name)
 H=384 if lexical else 192
 V=4096
 def pack(rows):
+    if v4:
+        # Leave the unused intermediate states on the host. Bound the
+        # largest temporary by checking one shard of hidden states at a time.
+        b,c,z,x=[torch.cat(cols).cuda() for cols in zip(*[(full[:-1],y[1:],score[1:],src[1:]) for _,full,y,score,src in rows])]
+        for block in b.split(8192):assert torch.isfinite(block).all()
+        assert torch.isfinite(z).all()
+        return None,b,c.long(),z.float(),x.long()
     a,b,c,z,x=[torch.cat(cols).cuda() for cols in zip(*[(mid[1:],full[:-1],y[1:],score[1:],src[1:]) for mid,full,y,score,src in rows])]
     assert torch.isfinite(a).all() and torch.isfinite(b).all() and torch.isfinite(z).all()
     return a.float(),b.float(),c.long(),z.float(),x.long()
-def take(i):
-    rows=torch.load(d/f'synth23-{i}.pt',weights_only=True)
+def take(i,folder=d):
+    rows=torch.load(folder/f'synth23-{i}.pt',weights_only=True)
     for mid,full,y,z,x in rows:assert torch.equal(x[1:],y[:-1,0])
     return rows
-train=pack(sum([take(i) for i in range(13)],[]))
-dev=pack(take(13))
+rows=sum([take(i) for i in range(13)],[])
+if v4:
+    for i in range(46):rows.extend(take(i,opts.extra))
+train=pack(rows)
+del rows
+validation=take(13)
+dev=pack(validation)
+def accepted(ok):
+    # Only causal candidate positions visited during verification.
+    # Score both short (31) and longer (95) held-out response traces.
+    i=score=0
+    for row in validation:
+        n=len(row[0])-1
+        for count in (min(n,31),n):
+            j=0
+            while j+1<count:
+                hit=int(ok[i+j])
+                score+=hit
+                j+=1+hit
+        i+=n
+    assert i==len(ok)
+    return score
 short=train[2][:,0].bincount(minlength=166144).topk(V).indices
 assert len(short.unique())==V and short.max()<166100
 table=torch.full((166144,),V,dtype=torch.long,device='cuda')
 table[short]=torch.arange(V,device='cuda')
-print('sizes',len(train[0]),len(dev[0]),'unique',len(train[2][:,0].unique()),'coverage',float((table[dev[2][:,0]]<V).float().mean()),flush=True)
+print('sizes',len(train[1]),len(dev[1]),'unique',len(train[2][:,0].unique()),'coverage',float((table[dev[2][:,0]]<V).float().mean()),flush=True)
 def matrix(batch,kind):
     a,b,c,z,x=batch
     u=b if kind!='relay' else torch.cat((b,a),1)
@@ -72,8 +103,8 @@ class Head(nn.Module):
         if v3:self.ff=nn.Linear(H,H)
     def forward(self,u,ids):
         if v3:
-            a=self.proj(F.dropout(u,.12,self.training))
-            b=self.emb(ids)+self.tr(F.dropout(self.z[ids],.18,self.training))
+            a=self.proj(F.dropout(u,.18 if v4 else .12,self.training))
+            b=self.emb(ids)+self.tr(F.dropout(self.z[ids],.24 if v4 else .18,self.training))
             z=F.rms_norm(a,(H,))+F.rms_norm(b,(H,))
             z=z+self.ff(F.dropout(z,.1,self.training)).relu()
             return self.out(F.dropout(z,.1,self.training))
@@ -83,12 +114,16 @@ class Head(nn.Module):
 def train_head(kind):
     a,x=matrix(train,kind)
     v,w=matrix(dev,kind)
-    scale=(a.square().mean(0)+1.e-7).rsqrt()
+    if v4:
+        sums=sum(chunk.float().square().sum(0) for chunk in a.split(8192))
+        scale=(sums/len(a)+1.e-7).rsqrt()
+        v=v.float()
+    else:scale=(a.square().mean(0)+1.e-7).rsqrt()
     net=Head(a.shape[1],kind).cuda()
     opt=torch.optim.AdamW(net.parameters(),lr=.0012 if v3 else .0015 if v2 else .0025,weight_decay=.04)
     gold=table[train[2]]
-    prob=(train[3]/(2. if lexical else 1.15)).softmax(-1)*.6
-    prob[:,0]+=.4
+    prob=(train[3]/(1.6 if v4 else 2. if lexical else 1.15)).softmax(-1)*(.7 if v4 else .6)
+    prob[:,0]+=.3 if v4 else .4
     best=-1
     devtarget=dev[2][:,0]
     t=time.time()
@@ -104,6 +139,10 @@ def train_head(kind):
             scores=net(v*scale,w)
             pred=scores[:,:V].argmax(1)
             acc=(short[pred]==devtarget).float().mean().item()
+            if v4:
+                hits=accepted((short[pred]==devtarget).tolist())
+                print("epoch",e+1,"accuracy",round(acc,5),"accepted",hits,flush=True)
+                acc+=hits
             if acc>best:
                 best=acc;model=copy.deepcopy(net);epoch=e+1
     with torch.no_grad():
@@ -121,7 +160,7 @@ def train_head(kind):
         eligible=(y[:,0]<V)&(gap>=thr)
         print(kind,'best_epoch',epoch,'dev',int(acc.sum()),len(acc),'gate',thr,int((acc&eligible).sum()),int(eligible.sum()),'seconds',round(time.time()-t,2),flush=True)
         if v2 and kind!='mix':return
-        name="mtp-v3.bin" if v3 else "mtp-v2.bin" if v2 else f"{kind}-v1.bin"
+        name=residual_name if v3 else "mtp-v2.bin" if v2 else f"{kind}-v1.bin"
         with (dest/name).open('xb') as f:
             f.write(struct.pack('<8sIIIf',b'NB43MT3' if v3 else b'NB43MTP',model.proj.in_features,H,V,thr))
             f.write(short.cpu().numpy().astype('<i4').tobytes())
@@ -135,5 +174,5 @@ def train_head(kind):
 kinds=("emb","out","both","outsmall","embsmall","mix") if v2 else ("mtp","relay")
 if v3:
     torch.manual_seed(128)
-    kinds=("mix",)
+    kinds=("both",) if v4 else ("mix",)
 for kind in kinds:train_head(kind)

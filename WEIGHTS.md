@@ -52,4 +52,9 @@ This is an unofficial quantized derivative. The target, draft and optional low-r
 
 ### 第三版预测头
 
-[v0.1.15 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.15)提供 `mtp-v3.bin`，共 8,973,338 字节，SHA-256 为 `ef8f464bf8263866914a14a93ddbf83ae3356911a658c4b5d5c7a884577b81f4`。仅 `w` 使用。沿用相同的 T32 教师、合成数据和 Apache-2.0 许可。第三版使用独立归一化和额外的残差层，未修改主模型。
+[v0.1.15 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.15)提供 `mtp-v3.bin`，共 8,973,338 字节，SHA-256 为 `ef8f464bf8263866914a14a93ddbf83ae3356911a658c4b5d5c7a884577b81f4`。`w`、`v`、`go` 和显式使用 `--v3` 的运行使用此文件。沿用相同的 T32 教师、合成数据和 Apache-2.0 许可。第三版使用独立归一化和额外的残差层，未修改主模型。
+
+
+### 第四版预测头
+
+[v0.1.19 发布页](https://github.com/huanghaozi/nb43/releases/tag/v0.1.19)提供 `mtp-v4.bin`，共 8,973,338 字节，SHA-256 为 `6025b0912ea1c6108b483411f1406dde96bdaf47da8c2c8250c3c308750002a8`。继承 v3 文件格式、384 维隐藏层、4,096 个候选词和 Apache-2.0 许可。新增训练样本为脚本生成的合成指令和 T32 教师回复。训练使用 217,285 个位置。推理仍保留完整的主模型验收、重复惩罚和原有终止条件。默认用于 `run` 和 `check`，旧版对照用 `--v3`。

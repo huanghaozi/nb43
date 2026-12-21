@@ -5,6 +5,9 @@ p=argparse.ArgumentParser(description="Generate independent synthetic traces fro
 p.add_argument("model",type=Path,help="Transient T32 Q4_0 container, before panel packing")
 p.add_argument("tokenizer",type=Path,help="Nanbeige4.3 tokenizer.json")
 p.add_argument("output",type=Path,help="New directory for the 14 training batches")
+sets=p.add_mutually_exclusive_group()
+sets.add_argument("--audit",action="store_true",help="128 additional questions for evaluation only")
+sets.add_argument("--expand",action="store_true",help="Produce the separate 48 short-response training shards")
 opt=p.parse_args()
 import gguf
 from tokenizers import Tokenizer
@@ -64,6 +67,14 @@ assert len(heldout)==64 and len(moretrain)>=448
 prompts=prompts[:384]+moretrain[:448]+heldout
 
 B=64;L=96
+if opt.expand:
+    from curriculum import additional
+    prompts=additional(moretrain[448:])
+    L=48
+elif opt.audit:
+    from curriculum import audit
+    prompts=audit()
+    L=48
 def generation(group,idx):
     MAX=196
     ids=torch.zeros((B,MAX),device='cuda',dtype=torch.long)
@@ -125,5 +136,5 @@ def generation(group,idx):
     torch.save(r,d/f'synth23-{idx}.pt')
     print('batch',idx,'examples',len(r),'positions',sum(len(row[0]) for row in r),'wall',round(time.time()-start,2),'mem',torch.cuda.max_memory_allocated()//1024**2,flush=True)
 print('loaded',len(prompts),torch.cuda.mem_get_info(),flush=True)
-for i in range(14):
+for i in range(len(prompts)//B):
     generation(prompts[B*i:B*(i+1)],i)

@@ -9,3 +9,6 @@ License: Apache License 2.0. See LICENSE.
 Optional T32 panels by huanghaozi: calibrated signed 3-bit quantization
 of 154 Nanbeige4.3-3B BF16 matrices, with 32-value binary16 scale groups.
 The t32-v1.bin parts are modified model weights under Apache License 2.0.
+
+The optional mtp-v4.bin by huanghaozi is an experimental proposal head
+trained on synthetic traces using the modified T32 model, under Apache 2.0.
