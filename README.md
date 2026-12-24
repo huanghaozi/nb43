@@ -2,20 +2,20 @@
 
 面向 Linux ARM64 的 CPU 推理程序，支持常驻聊天服务和单请求实验。支持主模型独立生成和 DFlash2 推测解码，使用非思考模板。需要 ARMv8.6-A 级别 CPU，包含 FP16、DotProd、I8MM。SVE2 且向量长度为 128 位时，单位置 G256 矩阵自动选用固定宽度内核。其他向量长度回退到 NEON。只用 CPU。
 
-[下载程序](https://github.com/huanghaozi/nb43/releases/tag/v0.1.21) · [GitHub 权重分片](https://github.com/huanghaozi/nb43/releases/tag/weights-v1) · [Hugging Face 完整权重](https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF) · [模型来源与变更](WEIGHTS.md) · [SHA-256](SHA256SUMS) · [编译和验证](BUILD.md)
+[下载程序](https://github.com/huanghaozi/nb43/releases/tag/v0.1.22) · [GitHub 权重分片](https://github.com/huanghaozi/nb43/releases/tag/weights-v1) · [Hugging Face 完整权重](https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF) · [模型来源与变更](WEIGHTS.md) · [SHA-256](SHA256SUMS) · [编译和验证](BUILD.md)
 
 ## 常驻 OpenAI 兼容服务
 
-[安装、调用和管理](SERVICE.md) · [下载 nb43.pyz](https://github.com/huanghaozi/nb43/releases/download/v0.1.21/nb43.pyz)
+[安装、调用和管理](SERVICE.md) · [下载 nb43.pyz](https://github.com/huanghaozi/nb43/releases/download/v0.1.22/nb43.pyz)
 
-v0.1.21 提供 Chat Completions 文本接口和 SSE 流式输出，默认监听 `127.0.0.1:8000`。服务常驻双 NUMA 12+12 线程、T32 权重和 MTP v4。安装器调用 sudo，两个 systemd 单元均使用现有的 root 用户和组。默认在每次服务启动前请求一次全机内存整理，详见服务文档。以下命令行测试独立运行，不触发整理。
+v0.1.22 提供 Chat Completions 文本接口和 SSE 流式输出，默认监听 `127.0.0.1:8000`。服务常驻双 NUMA 12+12 线程、T32 权重和 MTP v4。默认 128K 总上下文，短请求走 FP16 KV，长请求走双 Q4。默认温度 0.6。`journalctl -u nb43 -g SPEED` 可直接查看解码速度。使用 `sudo python3 -I /opt/nb43/nb43.pyz compare` 可以校验正在运行的二进制，并对照独立进程与常驻服务的解码速度。安装器调用 sudo，两个 systemd 单元均使用现有的 root 用户和组。默认在每次服务启动前请求一次全机内存整理，详见服务文档。以下命令行测试独立运行，不触发整理。
 
 ## 命令行第一次运行
 
 用普通用户进入有写权限且允许执行程序的目录，预留 4 GiB 磁盘。依赖 Python 3.9+ 和 GNU wget。若目录中已有同名脚本，请换一个新目录。无需 sudo、编译或安装 pip 包。
 
 ```sh
-wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.21/b.py
+wget -nv https://github.com/huanghaozi/nb43/releases/download/v0.1.22/b.py
 python3 b.py s
 ```
 
@@ -40,7 +40,7 @@ python3 b.py s
 在原目录用新文件名下载，保留旧脚本和权重缓存。下方的 `ab.py` 和本版 `b.py` 内容相同。新程序约 9 MB，`run` 和 `check` 首次使用时另下载约 9 MB 的 MTP v4。已运行 v0.1.19 的同一用户可复用原目录的主模型、T32 分片与 MTP v4 缓存。
 
 ```sh
-wget -q https://github.com/huanghaozi/nb43/releases/download/v0.1.21/ab.py
+wget -q https://github.com/huanghaozi/nb43/releases/download/v0.1.22/ab.py
 ```
 
 ## 双位置投影与整段稳定性

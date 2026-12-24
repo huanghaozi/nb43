@@ -58,6 +58,40 @@ int main(){
             if(used%32)assert(!memcmp(paired,separate,sizeof(paired)));
         }
     }
+    // Packed service path, including a pair that straddles a 32-key
+    // boundary. Exercise the last group at full context, all groups at 96.
+    for(auto type:{GGML_TYPE_Q4_0,GGML_TYPE_Q8_0})for(int n:{96,131072}){
+        const int size=type==GGML_TYPE_Q4_0?18:34;
+        k.type=v.type=type;
+        k.nb[2]=v.nb[2]=4*size;
+        k.nb[1]=v.nb[1]=8*4*size;
+        std::vector<unsigned char> key(n*k.nb[1]),value(n*v.nb[1]);
+        const int first=n==96?0:23;
+        for(int j=0;j<n;j++)for(int b=(first/3)*4;b<32;b++){
+            const int off=(32*j+b)*size;
+            F16 scale16=0.002f;
+            memcpy(key.data()+off,&scale16,2);memcpy(value.data()+off,&scale16,2);
+            for(int i=2;i<size;i++){
+                key[off+i]=(i*7+j*17+b*3)&255;
+                value[off+i]=(i*19+j*23+b*5)&255;
+            }
+        }
+        k.data=key.data();v.data=value.data();k.ne[1]=v.ne[1]=n;
+        m.nb[1]=(n+16)*sizeof(F16);
+        std::vector<F16> mask(2*(n+16));
+        for(int col=0;col<2;col++){
+            q.data=inputs[col];d.data=separate[col];m.data=mask.data()+col*(n+16);
+            for(int j=n-32+col;j<n;j++)((F16*)m.data)[j]=-INFINITY;
+            for(p.ith=first;p.ith<24;p.ith++)grouped_heads<2>(&p,&d,scale);
+        }
+        q.data=inputs;d.data=paired;m.data=mask.data();
+        for(p.ith=first;p.ith<24;p.ith++)grouped_heads<4,true,true>(&p,&d,scale,n);
+        for(int col=0;col<2;col++)for(int i=first*256;i<Q;i++){
+            assert(std::isfinite(paired[col][i]));
+            assert(paired[col][i]==separate[col][i]);
+        }
+    }
+    puts("PASS Q4/Q8 grouped pairs vs individual positions up to 131072 keys");
     puts("PASS 2x2 attention, padded causal masks, separate paths at tile boundaries");
     puts("PASS GQA 16/24 vs 8 workers, 4 KV capacities x 3 masks x 6144 floats each");
 }

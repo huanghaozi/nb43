@@ -281,7 +281,9 @@ int main(int argc, char ** argv) {
     }
 
     if(!n2::configure(params.cpuparams.n_threads)){fprintf(stderr,"CPU mask mismatch\n");return 16;}
-    if(params.n_predict<1 || params.n_predict>2048 || params.n_ctx>8192 || params.n_parallel>1)return 19;
+    const bool resident = getenv("NB_RESIDENT");
+    if (params.n_predict < 1 || params.n_predict > (resident ? 131072 : 2048) ||
+        params.n_ctx > (resident ? 131072 : 8192) || params.n_parallel > 1) return 19;
     params.warmup=false;
     params.cache_type_k=cache_type(getenv("NB_K"));
     params.cache_type_v=cache_type(getenv("NB_V"));
@@ -319,7 +321,7 @@ int main(int argc, char ** argv) {
 
     if(!ctx_tgt||!model_tgt)return 22;
     const llama_vocab * vocab = llama_model_get_vocab(model_tgt);
-    if(getenv("NB_RESIDENT"))return resident_loop(ctx_tgt,vocab);
+    if(getenv("NB_RESIDENT"))return resident_loop(ctx_tgt,vocab,model_tgt,params);
     if(getenv("NB_PLAIN"))return greedy_control(ctx_tgt,vocab,pen,params.n_predict);
 
     // load the draft model (if any) - this also creates the MTP draft context when MTP speculation is enabled

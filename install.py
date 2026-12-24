@@ -22,8 +22,8 @@ ARCHIVE = "nb43.pyz"
 def build(dest):
     root = Path(__file__).resolve().parent
     with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        for name in ("api.py", "b.py", "install.py", "systemd/compact.sh", "systemd/service.conf",
-                     "systemd/" + UNIT, "systemd/" + COMPACT, "LICENSE", "NOTICE", "SERVICE.md"):
+        for name in ("api.py", "b.py", "compare.py", "install.py", "systemd/compact.sh", "systemd/service.conf",
+                     "systemd/" + UNIT, "systemd/" + COMPACT, "LICENSE", "NOTICE", "SERVICE.md", "nb43-nginx.conf"):
             z.write(root / name, name)
         z.writestr("__main__.py", "import install\ninstall.main()\n")
 
@@ -63,7 +63,7 @@ def install(archive):
     b.require(Path("/run/systemd/system").is_dir() and Path("/usr/bin/sudo").is_file(),
               "Requires Debian with systemd and sudo")
     os.umask(0o077)
-    api.worker_command(APP, 4096)  # check CPU topology, instructions and memory before downloading
+    api.worker_command(APP, 4096, 4)  # check CPU topology, instructions and memory before downloading
     b.HOME = archive.parent / (".nb43-" + str(os.getuid()))
     b.private_dir(b.HOME)
     lock = os.open(b.HOME, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -102,13 +102,16 @@ def install_files(archive):
         deploy(APP / "compact.sh", "0644", data=package.read("systemd/compact.sh"))
         configure("api-key", ("sk-nb43-" + secrets.token_urlsafe(32) + "\n").encode())
         configure("service.conf", package.read("systemd/service.conf"))
+        # Migrate the old shipped default, retaining custom limits, host,
+        # port, timeout, key and the compaction opt-out.
+        admin("sed", "-i", "s/^NB43_CONTEXT=4096$/NB43_CONTEXT=131072/", CONFIG / "service.conf")
         for name in (COMPACT, UNIT):
             deploy(UNITS / name, "0644", data=package.read("systemd/" + name))
     admin("systemctl", "daemon-reload")
     admin("systemctl", "enable", UNIT)
     admin("systemctl", "restart", UNIT)
     admin("systemctl", "is-active", UNIT)
-    print("NB43 ready. Default http://127.0.0.1:8000/v1  model nb43")
+    print(f"NB43 {b.VERSION} ready. Default http://127.0.0.1:8000/v1  model nb43")
     print("Read the key privately with sudo cat /etc/nb43/api-key")
 
 
@@ -116,12 +119,15 @@ def main():
     if sys.argv[1:] == ["serve"]:
         import api
         api.serve()
+    elif sys.argv[1:] == ["compare"]:
+        import compare
+        compare.compare()
     elif sys.argv[1:] == ["install"]:
         install(Path(sys.argv[0]).resolve())
     elif len(sys.argv) == 3 and sys.argv[1] == "build":
         build(Path(sys.argv[2]))
     else:
-        raise SystemExit("Usage: python3 -I nb43.pyz install")
+        raise SystemExit("Usage: python3 -I nb43.pyz install|compare")
 
 
 if __name__ == "__main__":

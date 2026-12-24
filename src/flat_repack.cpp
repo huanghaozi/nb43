@@ -4708,6 +4708,19 @@ template <typename BLOC_TYPE, int64_t INTER_SIZE, int64_t NB_COLS, ggml_type PAR
         // the original Q8 scratch. One barrier still publishes all panels.
         if constexpr (std::is_same_v<BLOC_TYPE, block_q4_0> && INTER_SIZE==8 &&
                       NB_COLS==4 && PARAM_TYPE==GGML_TYPE_Q8_0){
+            // Quantized KV may insert rotations and reshapes between Q, K
+            // and V. Keep each unfused projection on the native I8MM strip
+            // path, leaving their graph dependencies and cache writes intact.
+            static const bool service=getenv("NB_RESIDENT")!=nullptr;
+            if(service && n2::run20 && n2::native_pair && n2::team && nth==24 &&
+               nb_stage_now()==NB_TUNE && ne11<=2 && params->wdata &&
+               ((ne00==3072 && (ne01==6144 || ne01==1024)) || (ne00==6144 && ne01==3072)) &&
+               nbgroup::vec(op->src[1],ne00) && nbgroup::matrix(op,op->src[1],ne00,ne01) &&
+               nbgroup::apart(op,op->src[1])){
+                nbgroup::prepare(params,op->src[1]);
+                nbgroup::project(params,op,params->wdata);
+                return;
+            }
             static const bool check=getenv("NB_CHECK_PACK")!=nullptr;
             static const bool assert_flat=getenv("NB_FLAT_ASSERT")!=nullptr;
             if(n2::parallel_prep && nth>=4 && ((ne11==8&&!n2::three)||ne11==1) &&

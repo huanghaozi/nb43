@@ -160,6 +160,12 @@ static inline void pack_attn_8(nb8::Panel<128>& panel,const F16 *base,size_t pit
 #include "refresh.h"
 #include "compact_dispatch.h"
 void anchor_report(){d8::report();fprintf(stderr,"ANCHOR groups=%llu refreshed=%llu shorter=%llu\n",(unsigned long long)nb_selected.load(),(unsigned long long)updates.load(),(unsigned long long)compact_count.load());}
+// Worker 0 records one dispatch per attention graph, not one per CPU.
+static std::atomic<unsigned long> prefill_packed{}, paired_cache{}, single_cache{}, fallback_cache{};
+extern "C" void nb_attention_counts(unsigned long *out) {
+    out[0]=prefill_packed.load(); out[1]=paired_cache.load();
+    out[2]=single_cache.load(); out[3]=fallback_cache.load();
+}
 static void packed_fa(const ggml_compute_params* p,ggml_tensor* d,float scale) {
     auto *q=d->src[0],*k=d->src[1],*v=d->src[2],*m=d->src[3];
     const int nq=q->ne[1],full=k->ne[1];
@@ -167,23 +173,41 @@ static void packed_fa(const ggml_compute_params* p,ggml_tensor* d,float scale) {
     static const int budget=[](){const char*p=getenv("NB_ANCHOR");return p?std::clamp(atoi(p)/32*32,192,1024):0;}();
     static thread_local std::vector<F16> cache;
     static thread_local std::vector<float> scores;
-    if(cache.size()<size_t(nk)*272) cache.resize(size_t(nk)*272);
+    // A resident worker executes one graph at a time. Share the expanded
+    // K/V per group across its three query workers (512 MiB at 128K).
+    // Scores and softmax buffers are always private to the writer.
+    const bool split=p->nth==24 && !budget && getenv("NB_RESIDENT");
+    static std::vector<F16> group[8];
+    const int teams=split?3:1;
+    if(split) {
+        if(p->ith%3==0) {
+            auto &buf=group[p->ith/3];
+            if(buf.size()<size_t(nk)*256)buf.resize(size_t(nk)*256);
+        }
+        ggml_barrier(p->threadpool);
+    }
+    const size_t local=size_t(nk)*(split?16:272);
+    if(cache.size()<local)cache.resize(local);
     if(scores.size()<size_t(nk)*8) scores.resize(size_t(nk)*8);
-    F16 *K=cache.data(),*V=K+128*nk,*P=V+128*nk,*PT=P+8*nk;
+    F16 *K=split?group[p->ith/3].data():cache.data(),*V=K+128*nk;
+    F16 *P=split?cache.data():V+128*nk,*PT=P+8*nk;
     float *S=scores.data();
 #ifdef NB_EXP8
     static const bool q8=std::getenv("NB_KQ8");
     static thread_local std::vector<nb8::Panel<128>> tmp;
     if(q8 && tmp.size()<size_t(nk/8)) tmp.resize(nk/8);
 #endif
-    for(int g=p->ith;g<8;g+=p->nth) {
+    for(int task=p->ith;task<8*teams;task+=p->nth) {
+        const int g=task/teams, lane=task%teams;
         const char *keys=(char*)k->data+g*k->nb[2], *vals=(char*)v->data+g*v->nb[2];
         alignas(64) int index[1024];
         alignas(64) F16 small[8*1024];
         int used=nq==8 ? anchor_select(q,k,m,keys,g,full,budget,scale,index,small) : 0;
         bool compact=used!=0;
         nk=compact?used:full;
-        for(int j=0;j<nk;j+=8) {
+        // Disjoint contiguous bands of 16 keys, then publish to all lanes.
+        const int begin=(nk/16*lane/teams)*16, end=(nk/16*(lane+1)/teams)*16;
+        for(int j=begin;j<end;j+=8) {
             alignas(64) F16 rows[8][128];
             for(int a=0;a<8;a++){
                 int i=j+a,at=compact?index[i]:i;
@@ -197,12 +221,14 @@ static void packed_fa(const ggml_compute_params* p,ggml_tensor* d,float scale) {
             for(int z=0;z<128;z+=8)
                 transpose8(rows[0]+z,128,K+(j&~15)*128+z*16+(j&8),16);
         }
-        for(int row=0;row<nq*6;row+=8){
+        if(split)ggml_barrier(p->threadpool);
+        for(int row=lane*8;row<nq*6;row+=8*teams){
             alignas(64) F16 Q[8][128],QT[128*8];
             alignas(64) float out[8][128];
             const F16 *mask[8]; float *result[8],inv[8];
             for(int a=0;a<8;a++){
-                int i=(row+a)/6,h=g*6+(row+a)%6;
+                int index_q=std::min(row+a,nq*6-1);
+                int i=index_q/6,h=g*6+index_q%6;
                 const float *src=(const float*)((char*)q->data+i*q->nb[1]+h*q->nb[2]);
                 mask[a]=compact?small+i*nk:(const F16*)((char*)m->data+i*m->nb[1]);
                 result[a]=(float*)((char*)d->data+i*d->nb[2]+h*d->nb[1]);
@@ -253,7 +279,7 @@ static void packed_fa(const ggml_compute_params* p,ggml_tensor* d,float scale) {
             }else
 #endif
             for(int z=0;z<128;z+=16) product8x16<32>(PT,V+z*nk,n,out[0]+z,128);
-            for(int a=0;a<8;a++) for(int j=0;j<128;j+=4) vst1q_f32(result[a]+j,vmulq_n_f32(vld1q_f32(out[a]+j),inv[a]));
+            for(int a=0;a<8 && row+a<nq*6;a++) for(int j=0;j<128;j+=4) vst1q_f32(result[a]+j,vmulq_n_f32(vld1q_f32(out[a]+j),inv[a]));
         }
     }
 }
@@ -270,7 +296,7 @@ static int active_rows(const F16 *mask,int n){
 }
 // A paired worker owns two heads at two positions with independent masks.
 // Keep the original reduction order for each of the four attention rows.
-template<int H,bool Pair=false> static void grouped_heads(const ggml_compute_params* p,ggml_tensor* d,float scale,int valid=0){
+template<int H,bool Pair=false,bool Packed=false> static void grouped_heads(const ggml_compute_params* p,ggml_tensor* d,float scale,int valid=0){
     constexpr int heads=Pair?H/2:H;
     auto *q=d->src[0],*k=d->src[1],*v=d->src[2],*m=d->src[3];
     const int nk=k->ne[1];
@@ -300,13 +326,13 @@ template<int H,bool Pair=false> static void grouped_heads(const ggml_compute_par
                 float16x8_t lo[H]={},hi[H]={};
                 alignas(64) F16 k0[128],k1[128];
                 auto key0=keys+(j+b*2)*k->nb[1],key1=key0+k->nb[1];
-                if constexpr(!Pair){
+                if constexpr(!Pair || Packed){
                     un128(k->type,key0,k0);
                     un128(k->type,key1,k1);
                 }
                 for(int z=0;z<128;z+=8){
-                    auto x=vld1q_f16((Pair?(const F16*)key0:k0)+z);
-                    auto y=vld1q_f16((Pair?(const F16*)key1:k1)+z);
+                    auto x=vld1q_f16((Pair&&!Packed?(const F16*)key0:k0)+z);
+                    auto y=vld1q_f16((Pair&&!Packed?(const F16*)key1:k1)+z);
                     #pragma clang loop unroll(full)
                     for(int a=0;a<H;a++){
                         auto h=vld1q_f16(Q[a]+z);
@@ -342,8 +368,8 @@ template<int H,bool Pair=false> static void grouped_heads(const ggml_compute_par
             #pragma clang loop unroll(disable)
             for(int j=u;j<u+32;j++){
                 alignas(64) F16 temp[32];
-                if constexpr(!Pair)un32(v->type,vals+j*v->nb[1],z,temp);
-                const F16 *src=Pair?(const F16*)(vals+j*v->nb[1])+z:temp;
+                if constexpr(!Pair || Packed)un32(v->type,vals+j*v->nb[1],z,temp);
+                const F16 *src=Pair&&!Packed?(const F16*)(vals+j*v->nb[1])+z:temp;
                 auto v0=vld1q_f16(src),v1=vld1q_f16(src+8),v2=vld1q_f16(src+16),v3=vld1q_f16(src+24);
                 #pragma clang loop unroll(full)
                 for(int a=0;a<H;a++){
@@ -397,11 +423,26 @@ static bool arm_fa(const ggml_compute_params* p, ggml_tensor* d){
     static const bool newop=std::getenv("NB_DENSE8")!=nullptr;
     if(newop&&d8::attention(p,d,par[0]))return true;
     if(newop&&d8::changed(k,p->ith))std::abort();
+    static const bool service=getenv("NB_RESIDENT")!=nullptr;
+    if (service && nq==2 && p->nth==24 && k->type==v->type && q->nb[0]==4 &&
+        k->nb[0]==ggml_type_size(k->type) && v->nb[0]==ggml_type_size(v->type) &&
+        m->nb[0]==2 && m->nb[1]>=2*size_t(nk) && d->nb[0]==4) {
+        // Both positions read one unpacked K/V row, with separate masks.
+        // On a 32-row boundary use the larger extent for both softmaxes.
+        const int n=std::max(active_rows((const F16*)m->data,nk),
+            active_rows((const F16*)((const char*)m->data+m->nb[1]),nk));
+        if(!p->ith)paired_cache++;
+        grouped_heads<4,true,true>(p,d,par[0],n);
+        return true;
+    }
     if(nq==1){
+        if(!p->ith)single_cache++;
+        if(service && p->nth==24){grouped_heads<2>(p,d,par[0]);return true;}
         static const bool banner=[](){fprintf(stderr,"NB_KV_SIX active\n");return true;}();
         grouped_heads<6>(p,d,par[0]);return true;
     }
-    if(nq>=8 && nq%4==0 && nk<=32768){
+    if(((nq>=8 && nq%4==0) || (service && nq>=3)) && (nk<=32768 || (service && p->nth==24 && !getenv("NB_ANCHOR")))){
+        if(!p->ith)prefill_packed++;
         static const bool banner=[](){fprintf(stderr,"NB_KV_PREFILL active\n");return true;}();
         packed_fa(p,d,par[0]);return true;
     }
@@ -412,5 +453,6 @@ extern "C" void __wrap_ggml_compute_forward_flash_attn_ext(const ggml_compute_pa
     static const bool stock=std::getenv("NB_STOCK")!=nullptr;
     if(!stock && arm_fa(p,d))return;
     if(getenv("NB_D8_LAYOUT")&&d8::changed(d->src[1],p->ith))std::abort();
+    if(!p->ith)fallback_cache++;
     __real_ggml_compute_forward_flash_attn_ext(p,d);
 }
