@@ -406,3 +406,9 @@ c++ -std=c++17 -O2 -I"$src/src" "$src/tests/placement.cpp" -o placement
 qemu-aarch64 -cpu neoverse-n2 ./native_pair
 python3 "$src/tests/launcher.py"
 ```
+
+## v0.1.21 常驻推理入口
+
+ARM64 二进制仍由同一个 build.sh 构建。仅当服务设置 `NB_RESIDENT` 时进入 `src/resident.h`，通过匿名管道传入长度和模板化输入，逐 token 返回字节片段。服务复用一个上下文和线程池。每次新请求先清除 KV 序列索引，沿用 v0.1.20 的主模型验算和错误候选回滚。采样时在完整目标词表上逐位置抽样，预测失败不消耗第二次抽样。服务独立于计时窗口和 32/96 token 的 CLI 对照试验。
+
+打包和离线测试见 [SERVICE.md](SERVICE.md)。本次在 QEMU Neoverse N2、真实 T32 和 MTP v4 下对比了单进程连续请求与独立进程生成的 32 和 96 token 输出，验证了中途停止、上下文超限后恢复和固定种子重复采样。模拟环境只用于正确性验证。

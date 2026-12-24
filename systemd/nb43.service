@@ -1,0 +1,40 @@
+[Unit]
+Description=NB43 Nanbeige CPU chat API
+Wants=nb43-compact.service
+After=nb43-compact.service network.target
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+Group=root
+WorkingDirectory=/opt/nb43
+LoadCredential=api-key:/etc/nb43/api-key
+EnvironmentFile=/etc/nb43/service.conf
+ExecStart=/usr/bin/python3 -I -u /opt/nb43/nb43.pyz serve
+TimeoutStartSec=240
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=15
+KillMode=control-group
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

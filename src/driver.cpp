@@ -263,6 +263,7 @@ extern void rough_set(const int*,int);
 extern void rough_log();
 #include "placement.h"
 #include "plain.h"
+#include "resident.h"
 int main(int argc, char ** argv) {
     Penalty pen;
     PathStats route;
@@ -318,6 +319,7 @@ int main(int argc, char ** argv) {
 
     if(!ctx_tgt||!model_tgt)return 22;
     const llama_vocab * vocab = llama_model_get_vocab(model_tgt);
+    if(getenv("NB_RESIDENT"))return resident_loop(ctx_tgt,vocab);
     if(getenv("NB_PLAIN"))return greedy_control(ctx_tgt,vocab,pen,params.n_predict);
 
     // load the draft model (if any) - this also creates the MTP draft context when MTP speculation is enabled

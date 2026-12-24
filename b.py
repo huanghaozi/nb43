@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "v0.1.20"
+VERSION = "v0.1.21"
 T32_RELEASE = "v0.1.6"
 URL = "https://github.com/huanghaozi/nb43/releases/download/"
 HF = "https://huggingface.co/huanghaozi/Nanbeige4.3-3B-G256-DFlash2-GGUF/resolve/96d701fe2c7ad9d3f8bbf632d66c504e8f57623a/"
@@ -245,7 +245,7 @@ PARTS[MTP3] = [FILES[MTP3]["bytes"], FILES[MTP3]["sha256"]]
 MTP4 = "mtp-v4.bin"
 FILES[MTP4] = dict(bytes=8973338, sha256="6025b0912ea1c6108b483411f1406dde96bdaf47da8c2c8250c3c308750002a8", parts=[MTP4])
 PARTS[MTP4] = [FILES[MTP4]["bytes"], FILES[MTP4]["sha256"]]
-FILES[BIN] = dict(bytes=9059600, sha256="b08beaa0c650cc618712d49a13582738af5d7cd32a929561a3e934f83f5b229b", parts=["nb43"])
+FILES[BIN] = dict(bytes=9063312, sha256="c173ab8b8bc41a366b7146087adf893e98c41f3ff387c948cd6df153ec48a4c5", parts=["nb43"])
 PARTS["nb43"] = [FILES[BIN]["bytes"], FILES[BIN]["sha256"]]
 MAIN, DRAFT, COARSE = "main-G256.gguf", "draft-G256.gguf", "coarse-384.bin"
 HOME = Path(__file__).resolve().parent / (".nb43-" + str(os.getuid()))
@@ -570,8 +570,10 @@ def setup_child(cpulist, parent, timeout):
     # Ask the kernel to stop this job if the launcher dies, even on SSH loss.
     if libc.prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != parent:
         os._exit(125)
-    for what, cap in [(resource.RLIMIT_CORE, 0), (resource.RLIMIT_AS, 9216*MIB),
-                      (resource.RLIMIT_CPU, timeout*len(cpulist))]:
+    limits = [(resource.RLIMIT_CORE, 0), (resource.RLIMIT_AS, 9216*MIB)]
+    if timeout is not None:  # The service uses a per-request wall clock instead.
+        limits.append((resource.RLIMIT_CPU, timeout*len(cpulist)))
+    for what, cap in limits:
         prev, hard = resource.getrlimit(what)
         resource.setrlimit(what, (cap if prev < 0 else min(cap, prev), hard))
     os.sched_setaffinity(0, cpulist)

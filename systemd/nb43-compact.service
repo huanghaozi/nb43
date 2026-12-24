@@ -1,0 +1,20 @@
+[Unit]
+Description=Best-effort system memory compaction before NB43 loads its weights
+ConditionPathExists=!/etc/nb43/skip-compact
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/bin/sh /opt/nb43/compact.sh
+TimeoutStartSec=90
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX

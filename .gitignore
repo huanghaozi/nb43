@@ -10,3 +10,4 @@ __pycache__/
 *.o
 *.pyc
 .ruff_cache/
+/nb43.pyz
